@@ -55,7 +55,15 @@ El estado de cada idea y lo que falta está en [FlameBirdPlan.md](FlameBirdPlan.
 ### Personalizar lateral
 
 - Panel con dónde van las pestañas y qué muestra el lateral (Essentials como iconos, carpetas, selector de espacios,
-  botón de nueva pestaña). Los cambios se aplican al momento.
+  botón de nueva pestaña, lateral a la derecha también con todo en el lateral). Se abre con botón derecho en el lateral
+  → «Customize Sidebar…» y aparece en el lado contrario al lateral. Los cambios se aplican al momento.
+- «Sidebar buttons» (con todo en el lateral): arriba, el pie del lateral en miniatura; abajo, los botones disponibles
+  (descargas, nueva pestaña, marcadores, historial, todas las pestañas, buscar pestañas, reabrir pestaña cerrada, nueva
+  ventana, ventana privada, ajustes y personalizar). Se arrastran al pie para añadirlos, dentro del pie para ordenarlos
+  y fuera para quitarlos; un clic en uno disponible lo añade al final. Se guarda en `tabs.sidebarButtons`
+  (`UI/Qt/SidebarButtons.h`).
+- No hay botón de «Send feedback».
+- Los separadores del lateral eligen una línea clara u oscura según el color del espacio que tienen debajo.
 
 ### Centro multimedia y vídeo en el lateral
 

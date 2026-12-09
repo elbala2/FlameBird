@@ -1720,12 +1720,27 @@ void TabBar::paintEvent(QPaintEvent*)
     }
     // FlameBird: a line only divides two things that are both there, so there is none above no tabs.
     if (is_vertical && (region.count > 0 || region.folders_height > 0 || pinned_region_growth > 0)) {
-        painter.setPen(Theme::chrome(*this).separator);
+        // FlameBird: over a space's colors, each line takes a dark or light color, whichever stands out from the color
+        //            under it.
+        auto line_color = [&](int y) -> QColor {
+            auto const* space_colors = m_tab_widget ? &m_tab_widget->space_colors() : nullptr;
+            auto* column = parentWidget();
+            if (!space_colors || space_colors->is_empty() || !column || column->width() <= 0 || column->height() <= 0)
+                return Theme::chrome(*this).separator;
+            auto point = mapTo(column, QPoint(width() / 2, y));
+            auto w = static_cast<qreal>(column->width());
+            auto h = static_cast<qreal>(column->height());
+            auto position = ((point.x() * w) + (point.y() * h)) / ((w * w) + (h * h));
+            return SpaceTheme::contrasting_line_color(SpaceTheme::tinted_color_at(Theme::chrome(*this).sidebar, *space_colors, position));
+        };
         auto separator_y = VERTICAL_TAB_BAR_END_ROOM + region.height + pinned_region_growth - (PINNED_TABS_SEPARATOR_HEIGHT / 2) - (region.scrolls ? m_scroll_offset : 0);
-        if (has_unpinned_shown_tabs())
+        if (has_unpinned_shown_tabs()) {
+            painter.setPen(line_color(separator_y));
             painter.drawLine(QPoint(10, separator_y), QPoint(width() - 10, separator_y));
+        }
         if (region.count > 0 && region.folders_height > 0) {
             auto essentials_separator_y = VERTICAL_TAB_BAR_END_ROOM + region.folders_top - (PINNED_TABS_SEPARATOR_HEIGHT / 2) - (region.scrolls ? m_scroll_offset : 0);
+            painter.setPen(line_color(essentials_separator_y));
             painter.drawLine(QPoint(10, essentials_separator_y), QPoint(width() - 10, essentials_separator_y));
         }
     }
@@ -6769,6 +6784,7 @@ void TabWidget::update_space_switcher()
     m_vertical_tab_bar_column->update();
     m_tab_bar_row->update();
     m_toolbar->update();
+    m_tab_bar->update();
     for (auto const& space : Application::space_store().spaces()) {
         auto* button = new SpaceSwitcherButton(m_space_switcher);
         auto icon = space.icon.is_empty() ? qstring_from_ak_string(space.name).left(1).toUpper() : qstring_from_ak_string(space.icon);
@@ -7672,8 +7688,15 @@ QPixmap TabWidget::picture_for_space_change(QWidget& target) const
     auto panel_rect = QRect(panel->parentWidget()->mapTo(&target, panel->pos()), panel->size());
     if (!panel_rect.intersects(target.rect()))
         return picture;
+    // NB: grab() would fill the panel with the window's background first, which shows as a dark box where the panel
+    //     is see-through. Only what the panel and the field paint is pictured.
+    auto device_pixel_ratio = picture.devicePixelRatio();
+    QPixmap panel_picture(panel->size() * device_pixel_ratio);
+    panel_picture.setDevicePixelRatio(device_pixel_ratio);
+    panel_picture.fill(Qt::transparent);
+    panel->render(&panel_picture, QPoint(), QRegion(), QWidget::DrawChildren);
     QPainter painter(&picture);
-    painter.drawPixmap(panel_rect.topLeft(), panel->grab());
+    painter.drawPixmap(panel_rect.topLeft(), panel_picture);
     return picture;
 }
 

@@ -70,6 +70,7 @@ static constexpr auto SHOW_ESSENTIALS_AS_ICONS_KEY = "showEssentialsAsIcons"sv;
 static constexpr auto SHOW_SIDEBAR_FOLDERS_KEY = "showSidebarFolders"sv;
 static constexpr auto SHOW_SPACE_SWITCHER_KEY = "showSpaceSwitcher"sv;
 static constexpr auto SHOW_SIDEBAR_NEW_TAB_BUTTON_KEY = "showSidebarNewTabButton"sv;
+static constexpr auto SIDEBAR_BUTTONS_KEY = "sidebarButtons"sv;
 static constexpr auto DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY = "discardHiddenTabsAfterMinutes"sv;
 static constexpr auto TAB_PROCESSES_KEY = "tabProcesses"sv;
 
@@ -915,6 +916,7 @@ JsonValue Settings::serialize_json() const
     tab_settings.set(SHOW_SIDEBAR_FOLDERS_KEY, m_tab_settings.show_sidebar_folders);
     tab_settings.set(SHOW_SPACE_SWITCHER_KEY, m_tab_settings.show_space_switcher);
     tab_settings.set(SHOW_SIDEBAR_NEW_TAB_BUTTON_KEY, m_tab_settings.show_sidebar_new_tab_button);
+    tab_settings.set(SIDEBAR_BUTTONS_KEY, m_tab_settings.sidebar_buttons);
     tab_settings.set(DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY, m_tab_settings.discard_hidden_tabs_after_minutes);
     tab_settings.set(TAB_PROCESSES_KEY, tab_processes_to_string(m_tab_settings.tab_processes));
     settings.set(TAB_SETTINGS_KEY, move(tab_settings));
@@ -1359,6 +1361,8 @@ TabSettings Settings::parse_tab_settings(JsonValue const& settings)
         tab_settings.show_space_switcher = *value;
     if (auto value = settings.as_object().get_bool(SHOW_SIDEBAR_NEW_TAB_BUTTON_KEY); value.has_value())
         tab_settings.show_sidebar_new_tab_button = *value;
+    if (auto value = settings.as_object().get_string(SIDEBAR_BUTTONS_KEY); value.has_value())
+        tab_settings.sidebar_buttons = *value;
     if (auto minutes = settings.as_object().get_integer<u32>(DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY); minutes.has_value())
         tab_settings.discard_hidden_tabs_after_minutes = *minutes;
     if (auto tab_processes = settings.as_object().get_string(TAB_PROCESSES_KEY); tab_processes.has_value()) {

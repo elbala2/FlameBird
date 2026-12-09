@@ -18,7 +18,8 @@ class QPushButton;
 namespace Ladybird {
 
 // Builds that are still being tested ask for feedback from the toolbar. A final release does not.
-static constexpr bool has_feedback_button = !BROWSER_IS_FINAL_RELEASE;
+// FlameBird: no feedback button; the sidebar's buttons are chosen in Customize Sidebar.
+static constexpr bool has_feedback_button = false;
 
 class FeedbackPopover final : public Popover {
 public:

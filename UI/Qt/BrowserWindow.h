@@ -305,6 +305,8 @@ public:
     bool show_command_bar(Tab&, bool opens_new_tab = false);
     // FlameBird: the panel to choose the tabs' layout and what the sidebar shows.
     void show_customize_sidebar();
+    // FlameBird: what a button at the foot of the sidebar does, by its id (see SidebarButtons.h).
+    void trigger_sidebar_button(StringView id);
     // FlameBird: the essentials are the bookmarks of the current space's essentials folder. Each has a pinned tab, and
     // each pinned tab has a bookmark there; whichever side changes, the other follows.
     void sync_essentials();

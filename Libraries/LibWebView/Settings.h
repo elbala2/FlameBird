@@ -125,6 +125,8 @@ struct TabSettings {
     bool show_sidebar_folders { true };
     bool show_space_switcher { true };
     bool show_sidebar_new_tab_button { true };
+    // FlameBird: the buttons at the foot of the sidebar, in order, as ids separated by commas (see SidebarButtons.h).
+    String sidebar_buttons { "downloads"_string };
     Optional<u16> vertical_tabs_expanded_width;
     // A tab that was hidden for this many minutes is discarded, unless it does something the user would notice. Zero
     // means that tabs are kept however long they are hidden.

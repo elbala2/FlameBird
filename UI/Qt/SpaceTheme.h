@@ -63,4 +63,38 @@ inline void paint_tint(QPainter& painter, QRectF const& rect, Vector<QColor> con
     painter.restore();
 }
 
+
+// The color the sidebar shows at a point: its own, with the space's gradient over it there. The point is given as how
+// far along the gradient it lies, from 0 at its top corner to 1 at the opposite bottom one.
+inline QColor tinted_color_at(QColor const& base, Vector<QColor> const& colors, qreal position)
+{
+    if (colors.is_empty())
+        return base;
+    QColor tint = colors.first();
+    if (colors.size() > 1) {
+        position = qBound(0.0, position, 1.0) * static_cast<qreal>(colors.size() - 1);
+        auto index = min(static_cast<size_t>(position), colors.size() - 2);
+        auto fraction = position - static_cast<qreal>(index);
+        auto const& from = colors[index];
+        auto const& to = colors[index + 1];
+        tint = QColor::fromRgbF(
+            static_cast<float>(from.redF() + ((to.redF() - from.redF()) * fraction)),
+            static_cast<float>(from.greenF() + ((to.greenF() - from.greenF()) * fraction)),
+            static_cast<float>(from.blueF() + ((to.blueF() - from.blueF()) * fraction)),
+            static_cast<float>(from.alphaF() + ((to.alphaF() - from.alphaF()) * fraction)));
+    }
+    auto alpha = tint.alphaF();
+    return QColor::fromRgbF(
+        static_cast<float>((base.redF() * (1 - alpha)) + (tint.redF() * alpha)),
+        static_cast<float>((base.greenF() * (1 - alpha)) + (tint.greenF() * alpha)),
+        static_cast<float>((base.blueF() * (1 - alpha)) + (tint.blueF() * alpha)));
+}
+
+// A dividing line that stands out from the color it lies on: dark over a light color, light over a dark one.
+inline QColor contrasting_line_color(QColor const& background)
+{
+    auto luminance = (0.2126 * background.redF()) + (0.7152 * background.greenF()) + (0.0722 * background.blueF());
+    return luminance > 0.5 ? QColor(0, 0, 0, 52) : QColor(255, 255, 255, 60);
+}
+
 }

@@ -472,6 +472,8 @@ public:
     // FlameBird: the media center above the spaces, with the video in Picture-in-Picture, what is playing and the
     // tabs that make sound.
     bool vertical_tabs_enabled() const { return m_vertical_tabs_enabled; }
+    // FlameBird: the current space's colors, which tint the sidebar.
+    Vector<QColor> const& space_colors() const { return m_space_colors; }
     void set_sidebar_pip_widget(QWidget*, Gfx::IntSize aspect_ratio);
     void clear_sidebar_pip_widget(QWidget*);
     void set_sidebar_pip_aspect_ratio(Gfx::IntSize);

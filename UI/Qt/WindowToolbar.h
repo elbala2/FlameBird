@@ -101,6 +101,8 @@ public:
     // held, the panel stays hidden, so that the picture of it slides in its place.
     QWidget* field_panel() const;
     void set_field_panel_held(bool);
+    // FlameBird: the buttons at the foot of the sidebar, by id (see SidebarButtons.h), in order.
+    void set_sidebar_buttons(Vector<String> ids);
 
     void show_downloads_popover();
     void update_downloads_button();
@@ -154,6 +156,10 @@ private:
     // The field's container floats in this panel over the field's slot, and grows while it lists suggestions.
     QPointer<FieldPanel> m_field_panel;
     bool m_field_panel_held { false };
+    Vector<String> m_sidebar_button_ids;
+    Vector<QToolButton*> m_sidebar_extra_buttons;
+    void place_sidebar_buttons();
+    bool sidebar_shows_downloads() const;
     QWidget* m_field_slot { nullptr };
     QWidget* m_suggestions_area { nullptr };
     bool m_window_controls_visible { false };

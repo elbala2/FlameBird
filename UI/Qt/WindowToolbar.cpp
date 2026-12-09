@@ -38,6 +38,7 @@
 #    include <UI/Qt/FloatingSurfaceLayer.h>
 #endif
 #include <UI/Qt/WindowControlButton.h>
+#include <UI/Qt/SidebarButtons.h>
 #include <UI/Qt/WindowToolbar.h>
 
 #include <QApplication>
@@ -1489,10 +1490,8 @@ void WindowToolbar::lay_out_in_sidebar()
     m_window_controls_separator->hide();
 
     auto* footer_layout = static_cast<QBoxLayout*>(m_sidebar_footer->layout());
-    footer_layout->addWidget(m_downloads_button, 0, Qt::AlignVCenter);
-    if (m_feedback_button)
-        footer_layout->addWidget(m_feedback_button, 0, Qt::AlignVCenter);
     footer_layout->setContentsMargins(m_sidebar_footer_leading_room, 0, m_sidebar_inset, 0);
+    place_sidebar_buttons();
 
     layout()->setContentsMargins(0, 0, 0, 0);
 }
@@ -2058,9 +2057,71 @@ void WindowToolbar::update_chrome_style()
     m_is_updating_chrome_style = false;
 }
 
+void WindowToolbar::set_sidebar_buttons(Vector<String> ids)
+{
+    if (m_sidebar_button_ids == ids)
+        return;
+    m_sidebar_button_ids = AK::move(ids);
+    place_sidebar_buttons();
+}
+
+bool WindowToolbar::sidebar_shows_downloads() const
+{
+    return m_sidebar_button_ids.contains_slow("downloads"sv);
+}
+
+// FlameBird: the foot of the sidebar holds the chosen buttons in order, after a stretch that keeps them at its end.
+void WindowToolbar::place_sidebar_buttons()
+{
+    auto* footer_layout = static_cast<QBoxLayout*>(m_sidebar_footer->layout());
+    for (int index = footer_layout->count() - 1; index >= 0; --index) {
+        if (auto* widget = footer_layout->itemAt(index)->widget())
+            footer_layout->removeWidget(widget);
+    }
+    for (auto* button : m_sidebar_extra_buttons)
+        button->deleteLater();
+    m_sidebar_extra_buttons.clear();
+
+    if (m_arrangement != ToolbarArrangement::Sidebar)
+        return;
+
+    auto activity = ChromeStyle::window_activity(*this);
+    for (auto const& id : m_sidebar_button_ids) {
+        if (id == "downloads"sv) {
+            footer_layout->addWidget(m_downloads_button, 0, Qt::AlignVCenter);
+            continue;
+        }
+        auto const* kind = find_sidebar_button_kind(id);
+        if (!kind)
+            continue;
+        auto* button = new ToolbarButton(m_sidebar_footer);
+        button->setObjectName("FlameBirdSidebarButton");
+        button->setProperty("flamebirdSidebarButton", qstring_from_ak_string(id));
+        auto label = qstring_from_ak_string(kind->label);
+        button->setToolTip(label);
+        button->setAccessibleName(label);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setIconSize({ TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE });
+        button->set_size(TOOLBAR_BUTTON_SIZE);
+        button->setIcon(create_chrome_icon(kind->icon, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
+        QObject::connect(button, &QToolButton::clicked, this, [this, id] {
+            browser_window().trigger_sidebar_button(id);
+        });
+        footer_layout->addWidget(button, 0, Qt::AlignVCenter);
+        button->show();
+        m_sidebar_extra_buttons.append(button);
+    }
+    update_downloads_button();
+}
+
 void WindowToolbar::recreate_icons()
 {
     auto activity = ChromeStyle::window_activity(*this);
+    for (auto* button : m_sidebar_extra_buttons) {
+        if (auto const* kind = find_sidebar_button_kind(ak_string_from_qstring(button->property("flamebirdSidebarButton").toString())))
+            button->setIcon(create_chrome_icon(kind->icon, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
+    }
     m_navigate_back_action.action().setIcon(create_chrome_icon(ChromeIcon::Back, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
     m_navigate_forward_action.action().setIcon(create_chrome_icon(ChromeIcon::Forward, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
     m_reload_action->setIcon(create_chrome_icon(ChromeIcon::Reload, Theme::chrome_palette(*this), activity, TOOLBAR_ICON_SIZE));
@@ -2081,8 +2142,10 @@ void WindowToolbar::update_downloads_button()
 
     // The arrow drops into place as the button appears, and bobs once as a download finishes.
     auto was_visible = m_downloads_button->isVisible();
-    m_downloads_button->setVisible(button_state.has_downloads);
-    if (!was_visible && button_state.has_downloads)
+    // FlameBird: in the sidebar, the button is there when it was chosen for its foot, downloads or not.
+    auto shows_downloads_button = m_arrangement == ToolbarArrangement::Sidebar ? sidebar_shows_downloads() : button_state.has_downloads;
+    m_downloads_button->setVisible(shows_downloads_button);
+    if (!was_visible && shows_downloads_button && button_state.has_downloads)
         m_downloads_button->play_icon_motion(ToolbarButton::IconMotion::DropIn);
     else if (button_state.completed_download_count > m_completed_download_count)
         m_downloads_button->play_icon_motion(ToolbarButton::IconMotion::Bob);

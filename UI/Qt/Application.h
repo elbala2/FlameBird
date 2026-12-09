@@ -74,6 +74,7 @@ class Application final
     friend class HubConnection;
 
 public:
+    void activate_or_open_tab_with_url(URL::URL const&);
     Optional<Web::MediaSession::MediaSessionState> const& media_session_state() const { return m_media_session_state; }
     AK_ALLOC_WITH_KMALLOC;
 
@@ -303,7 +304,6 @@ private:
 
     Vector<BookmarkItem::Bookmark> bookmarks_for_all_tabs_in_active_window() const;
     Tab* activate_tab_with_url(URL::URL const&, URL::ExcludeFragment) const;
-    void activate_or_open_tab_with_url(URL::URL const&);
 
     BrowserWindow* window_of_view(u64 view_id) const;
     BrowserWindow* window_for_new_tab(Optional<u64> source_view_id, WebView::IsPrivate) const;

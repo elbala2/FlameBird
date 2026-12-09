@@ -25,6 +25,8 @@
 #include <UI/Qt/BookmarksBar.h>
 #include <UI/Qt/CommandBar.h>
 #include <UI/Qt/CustomizeSidebar.h>
+#include <LibURL/InternalURLs.h>
+#include <UI/Qt/SidebarButtons.h>
 #include <UI/Qt/SpaceColorPicker.h>
 #include <UI/Qt/SpaceStore.h>
 #include <UI/Qt/SpaceTheme.h>
@@ -796,8 +798,34 @@ void BrowserWindow::update_tabs_display()
     m_tabs_container->set_everything_in_sidebar(settings.everything_in_sidebar);
     m_tabs_container->set_autohide(autohide_sidebar, settings.autohide_toolbar);
     m_tabs_container->set_sidebar_contents({ settings.show_essentials_as_icons, settings.show_sidebar_folders, settings.show_space_switcher, settings.show_sidebar_new_tab_button });
+    m_tabs_container->toolbar().set_sidebar_buttons(parse_sidebar_buttons(settings.sidebar_buttons));
     if (m_customize_sidebar && m_customize_sidebar->isVisible())
         m_customize_sidebar->refresh();
+}
+
+void BrowserWindow::trigger_sidebar_button(StringView id)
+{
+    auto& application = Application::the();
+    if (id == "new-tab"sv)
+        open_new_tab();
+    else if (id == "bookmarks"sv)
+        application.activate_or_open_tab_with_url(URL::about_bookmarks());
+    else if (id == "history"sv)
+        application.activate_or_open_tab_with_url(URL::about_history());
+    else if (id == "all-tabs"sv)
+        show_all_tabs();
+    else if (id == "search-tabs"sv)
+        application.search_tabs_action()->trigger();
+    else if (id == "reopen-tab"sv)
+        m_reopen_closed_tab_action->trigger();
+    else if (id == "new-window"sv)
+        application.new_window_action()->trigger();
+    else if (id == "private-window"sv)
+        application.new_private_window_action()->trigger();
+    else if (id == "settings"sv)
+        application.open_settings_action()->trigger();
+    else if (id == "customize"sv)
+        show_customize_sidebar();
 }
 
 void BrowserWindow::show_customize_sidebar()
