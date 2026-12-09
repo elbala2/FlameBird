@@ -21,6 +21,7 @@
 #include <LibWeb/Fetch/Infrastructure/FetchController.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/ResponseView.h>
 #include <LibWeb/HTML/HTMLMediaElement.h>
+#include <LibWeb/HTML/HTMLVideoElement.h>
 #include <LibWeb/HTML/Navigator.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/Window.h>
@@ -202,6 +203,13 @@ void ActiveMediaSessionTracker::handle_action(Bindings::MediaSessionAction actio
         return;
     auto session = document->window()->navigator()->media_session();
 
+    // AD-HOC: FlameBird's media card shows the video in Picture-in-Picture with the browser's own control, as other
+    //         browsers' Picture-in-Picture buttons do, whatever the page does with the action.
+    if (action == Bindings::MediaSessionAction::Enterpictureinpicture) {
+        run_default_action(action, seek_offset, seek_time, fast_seek);
+        return;
+    }
+
     // 4. Let actions be session's supported media session actions.
     // 5. If actions does not contain the key action, abort these steps.
     auto handler = session->action_handler(action);
@@ -239,6 +247,7 @@ void ActiveMediaSessionTracker::run_default_action(Bindings::MediaSessionAction 
     case Bindings::MediaSessionAction::Stop:
     case Bindings::MediaSessionAction::Seekbackward:
     case Bindings::MediaSessionAction::Seekforward:
+    case Bindings::MediaSessionAction::Enterpictureinpicture:
         break;
     case Bindings::MediaSessionAction::Seekto:
         if (!seek_time.has_value())
@@ -284,6 +293,34 @@ void ActiveMediaSessionTracker::run_default_action(Bindings::MediaSessionAction 
             WebIDL::mark_promise_as_handled(promise);
             element->play(promise);
         }
+        return;
+    }
+
+    // AD-HOC: FlameBird's media card asks for the video that plays to go into Picture-in-Picture: the one played last,
+    //         or else any video of the session.
+    if (action == Bindings::MediaSessionAction::Enterpictureinpicture) {
+        HTML::HTMLVideoElement* video = nullptr;
+        if (most_recent_element.has_value())
+            video = as_if<HTML::HTMLVideoElement>(DOM::Node::from_unique_id(*most_recent_element));
+        for (size_t index = 0; !video && index < elements.size(); ++index)
+            video = as_if<HTML::HTMLVideoElement>(DOM::Node::from_unique_id(elements[index]));
+        // A video that plays without the session controlling it, such as a muted one, is found in the document.
+        if (!video) {
+            document->for_each_in_subtree_of_type<HTML::HTMLVideoElement>([&](HTML::HTMLVideoElement& candidate) {
+                if (candidate.paused() && video)
+                    return TraversalDecision::Continue;
+                video = &candidate;
+                return candidate.paused() ? TraversalDecision::Continue : TraversalDecision::Break;
+            });
+        }
+        if (!video || video->is_picture_in_picture_element())
+            return;
+        // The request comes from the user's click on the browser's own control, so the page is activated as by
+        // one. Otherwise, Picture-in-Picture is refused for want of a user gesture.
+        HTML::Window::run_activation_notification_steps(video->document());
+        auto promise = WebIDL::create_promise_for(document->relevant_settings_object());
+        WebIDL::mark_promise_as_handled(promise);
+        video->request_picture_in_picture(promise);
         return;
     }
 

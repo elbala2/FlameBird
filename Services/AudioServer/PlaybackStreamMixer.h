@@ -78,6 +78,8 @@ public:
     void set_client_group(MixerClientId, Optional<PlaybackGroupId>);
     void set_group_authorization(PlaybackGroupId, PlaybackGroupAuthorization);
     void set_group_mute_state(PlaybackGroupId, PlaybackGroupMuteState);
+    // FlameBird: how loud the group plays, from 0 to 1, as the user's volume for its tab.
+    void set_group_gain(PlaybackGroupId, float gain);
     void remove_client(MixerClientId);
     void resume_client(MixerClientId);
     // on_drained runs on the control thread once the ring has played out, or at once if the drain is made moot.
@@ -135,6 +137,7 @@ private:
         HashMap<MixerClientId, Client> m_clients;
         HashTable<PlaybackGroupId> m_authorized_groups;
         HashTable<PlaybackGroupId> m_muted_groups;
+        HashMap<PlaybackGroupId, float> m_group_gains;
 
         // The combined sound of each authorized group's streams in the current device buffer, and its peak.
         struct GroupMix {

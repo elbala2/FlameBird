@@ -259,7 +259,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
     // The star bookmarks the page, then shows the bookmark to name it or file it, rather than toggling it.
     auto* bookmark_action = &view().toggle_bookmark_action();
     QObject::connect(bookmark_action, &QAction::triggered, this, [this] { show_bookmark_popover(); });
-    m_location_edit->set_trailing_action(bookmark_action);
+    // FlameBird: the address bar shows no star. The page is bookmarked from the menu or with its shortcut.
 
     auto* zoom_level = &view().reset_zoom_action();
     m_location_edit->set_zoom_action(zoom_level);
@@ -388,6 +388,12 @@ void Tab::initialize(Optional<u64> hub_view_id)
     // FlameBird: a click on the address field opens the address box in the middle of the page.
     m_location_edit->installEventFilter(new PressInterceptor(*m_location_edit, [this] {
         return m_window && !m_location_edit->hasFocus() && m_window->show_command_bar(*this);
+    }));
+    // FlameBird: the box opens however the field takes the focus, with the keyboard as well as the mouse.
+    m_location_edit->installEventFilter(new FocusInterceptor(*m_location_edit, [this] {
+        if (!m_window || !m_location_edit->hasFocus())
+            return;
+        m_window->show_command_bar(*this);
     }));
 
     m_location_edit->on_navigation = [this](auto input, auto fallback_url, auto destination_kind) {
@@ -1752,7 +1758,7 @@ void Tab::show_bookmark_popover()
     }
     m_bookmark_popover->update_chrome_style(palette());
     m_bookmark_popover->set_bookmark(bookmark->id, just_added);
-    auto& anchor = m_location_edit->trailing_action_button();
+    QWidget& anchor = m_location_edit->trailing_action_button().isVisible() ? m_location_edit->trailing_action_button() : *m_location_edit;
     move_popover_below(*m_bookmark_popover, anchor);
     m_bookmark_popover->show();
     move_popover_below(*m_bookmark_popover, anchor);

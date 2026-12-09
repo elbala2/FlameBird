@@ -27,6 +27,7 @@ static constexpr auto TITLE_KEY = "title"sv;
 static constexpr auto FAVICON_KEY = "favicon"sv;
 static constexpr auto FAVICON_HASH_KEY = "faviconHash"sv;
 static constexpr auto CHILDREN_KEY = "children"sv;
+static constexpr auto COLOR_KEY = "color"sv;
 static constexpr auto DATE_ADDED_KEY = "dateAdded"sv;
 static constexpr auto LAST_MODIFIED_KEY = "lastModified"sv;
 
@@ -90,6 +91,7 @@ static Vector<BookmarkItem> parse_bookmark_items(JsonArray const& array)
                 BookmarkItem::Folder {
                     .title = title.map([](auto title) { return title; }),
                     .children = move(children),
+                    .color = object.get_string(COLOR_KEY).map([](auto color) { return color; }),
                 });
         }
     });
@@ -128,6 +130,8 @@ static JsonObject serialize_bookmark_item(BookmarkItem const& item, BookmarkStor
 
             if (folder.title.has_value())
                 object.set(TITLE_KEY, *folder.title);
+            if (folder.color.has_value())
+                object.set(COLOR_KEY, *folder.color);
 
             JsonArray children;
             children.ensure_capacity(folder.children.size());
@@ -359,6 +363,19 @@ void BookmarkStore::edit_folder(StringView id, Optional<String> title)
         return;
 
     item->folder().title = move(title);
+    item->last_modified = UnixDateTime::now();
+
+    persist_bookmarks();
+    notify_observers();
+}
+
+void BookmarkStore::set_folder_color(StringView id, Optional<String> color)
+{
+    auto item = find_mutable_item_by_id(id);
+    if (!item.has_value() || !item->is_folder())
+        return;
+
+    item->folder().color = move(color);
     item->last_modified = UnixDateTime::now();
 
     persist_bookmarks();

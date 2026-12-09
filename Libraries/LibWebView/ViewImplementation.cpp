@@ -3911,6 +3911,14 @@ void ViewImplementation::set_page_mute_state(Web::HTML::MuteState mute_state)
     });
 }
 
+void ViewImplementation::set_page_volume(float volume)
+{
+    m_page_volume = clamp(volume, 0.0f, 1.0f);
+    traversable().for_each_hosting_page([&](WebContentPage& page) {
+        page.client().set_audio_playback_volume(page.id(), m_page_volume);
+    });
+}
+
 void ViewImplementation::update_audibility()
 {
     auto audible = false;
@@ -4601,6 +4609,7 @@ void ViewImplementation::prepare_page_for_navigable(WebContentPage& page)
         page.async_attach_debugger();
     // The page's sound plays while it hosts the tab's documents, unless the tab is muted.
     page.client().set_audio_playback_mute_state(page.id(), m_mute_state);
+    page.client().set_audio_playback_volume(page.id(), m_page_volume);
     page.client().authorize_audio_playback(page.id());
     if (Application::browser_options().webdriver_browser_endpoint.has_value())
         Application::the().push_webdriver_session_config(page);

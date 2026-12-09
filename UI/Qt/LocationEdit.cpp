@@ -210,6 +210,8 @@ static constexpr int LOCATION_LEADING_ITEM_GAP = 6;
 static constexpr int LOCATION_TRAILING_ACTION_WIDTH = 24;
 static constexpr int LOCATION_SITE_SETTINGS_BUTTON_WIDTH = 26;
 static constexpr int LOCATION_TRAILING_ACTION_HEIGHT = 22;
+// FlameBird: where the address starts when no icon stands before it.
+static constexpr int LOCATION_TEXT_MARGIN_WITHOUT_ICON = 2;
 static constexpr int LOCATION_PILL_HEIGHT = 22;
 static constexpr int LOCATION_PILL_HORIZONTAL_PADDING = 16;
 // The zoom chip is at least wide enough for any zoom level up to 999%, so it keeps its width as the level changes.
@@ -611,7 +613,7 @@ void LocationEdit::slide_site_settings_knobs(qreal travel)
         m_site_settings_knob_animation->setEasingCurve(Motion::move_easing());
         QObject::connect(m_site_settings_knob_animation, &QVariantAnimation::valueChanged, this, [this](QVariant const& value) {
             m_site_settings_knob_travel = value.toReal();
-            if (m_shows_site_settings_button)
+            if (m_shows_site_settings_button && m_site_settings_button_revealed.value_or(false))
                 m_leading_icon_button->setIcon(create_site_settings_icon(Theme::chrome_palette(*this), m_site_settings_knob_travel));
         });
     }
@@ -814,6 +816,7 @@ void LocationEdit::set_field_hovered(bool hovered)
     style()->unpolish(this);
     style()->polish(this);
     m_is_updating_field_hover = false;
+    update_site_settings_button_visibility();
     update();
 }
 
@@ -1171,10 +1174,30 @@ static int leading_indicator_inset(QWidget const& field, QToolButton const& indi
     return LOCATION_LEADING_ICON_X - ((indicator.width() - indicator.iconSize().width()) / 2);
 }
 
+// NB: The button is never hidden while it is the site settings button: showing or hiding a widget under the pointer
+//     sends the field enter and leave events, which would change whether it is hovered, and so on without end. Out
+//     of sight, it shows no icon and lets the pointer through to the field.
+void LocationEdit::update_site_settings_button_visibility()
+{
+    if (!m_shows_site_settings_button)
+        return;
+    auto panel_open = m_site_settings_popover && m_site_settings_popover->isVisible();
+    auto revealed = property("fieldHovered").toBool() || panel_open;
+    if (m_site_settings_button_revealed == revealed)
+        return;
+    m_site_settings_button_revealed = revealed;
+    m_leading_icon_button->setIcon(revealed ? create_site_settings_icon(Theme::chrome_palette(*this), m_site_settings_knob_travel) : QIcon {});
+    m_leading_icon_button->setAttribute(Qt::WA_TransparentForMouseEvents, !revealed);
+    m_leading_icon_button->setToolTip(revealed ? QStringLiteral("Site settings") : QString {});
+}
+
 void LocationEdit::update_trailing_item_positions()
 {
     auto button_size = m_leading_icon_button->size();
-    m_leading_icon_button->move(leading_indicator_inset(*this, *m_leading_icon_button), (height() - button_size.height()) / 2);
+    if (m_shows_site_settings_button)
+        m_leading_icon_button->move(width() - button_size.width() - LOCATION_TRAILING_EDGE_MARGIN, (height() - button_size.height()) / 2);
+    else
+        m_leading_icon_button->move(leading_indicator_inset(*this, *m_leading_icon_button), (height() - button_size.height()) / 2);
 
     auto trailing_button_size = m_trailing_action_button->size();
     auto trailing_x = width() - trailing_button_size.width() - LOCATION_TRAILING_EDGE_MARGIN;
@@ -1338,12 +1361,19 @@ void LocationEdit::update_location_icon()
         update_indicator_style(false);
         m_leading_icon_button->setToolButtonStyle(Qt::ToolButtonIconOnly);
         m_leading_icon_button->setText({});
-        m_leading_icon_button->setIcon(create_site_settings_icon(Theme::chrome_palette(*this), m_site_settings_knob_travel));
         m_shows_site_settings_button = true;
+        // NB: Whether its icon shows is set below, once the button is in its place.
+        m_site_settings_button_revealed = {};
         m_leading_icon_button->setIconSize({ 16, 16 });
         m_leading_icon_button->setFixedSize(LOCATION_SITE_SETTINGS_BUTTON_WIDTH, LOCATION_PILL_HEIGHT);
         m_leading_icon_button->setToolTip("Site settings");
         show_indicator(LOCATION_TEXT_MARGIN_FOR_TEXT_X);
+        // FlameBird: the site settings button sits at the field's trailing end, and only shows while the pointer is
+        // over the field or its panel is open. The address starts at the field's leading edge.
+        m_text_leading_margin = LOCATION_TEXT_MARGIN_WITHOUT_ICON;
+        update_text_margins();
+        update_site_settings_button_visibility();
+        update_trailing_item_positions();
     };
 
     auto show_not_secure_indicator = [&] {

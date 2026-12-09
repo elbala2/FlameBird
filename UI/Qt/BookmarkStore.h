@@ -35,6 +35,8 @@ struct BookmarkItem {
     struct Folder {
         Optional<String> title;
         Vector<BookmarkItem> children;
+        // FlameBird: the folder's color in the sidebar, as #rrggbb.
+        Optional<String> color {};
     };
 
     String id;
@@ -83,6 +85,7 @@ public:
 
     void edit_bookmark(StringView id, URL::URL url, Optional<String> title);
     void edit_folder(StringView id, Optional<String> title);
+    void set_folder_color(StringView id, Optional<String> color);
 
     void move_item(StringView id, Optional<String const&> target_folder_id, size_t index);
     void remove_item(StringView id);

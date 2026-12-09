@@ -69,6 +69,7 @@ class TabWidget;
 class WebContentView;
 class SidebarFolders;
 class SidebarPipFrame;
+class MediaCard;
 class WindowControlsReveal;
 
 static constexpr int TAB_ICON_SIZE = 16;
@@ -104,6 +105,15 @@ public:
     // While collapsed vertical tabs only peek open on hover, the pinned tabs keep their rows, one tab each, rather than
     // forming the grid, so no tab moves out from under the pointer.
     void set_pinned_tabs_in_rows(bool);
+    // FlameBird: how the essentials' grid is laid out (see WebView::TabSettings).
+    struct EssentialsLayout {
+        int max_columns { 4 };
+        bool fill_width { true };
+        bool centered { false };
+        int tile_height { 31 };
+        bool operator==(EssentialsLayout const&) const = default;
+    };
+    void set_essentials_layout(EssentialsLayout);
     // FlameBird: whether the space's folders show under the essentials.
     void set_shows_sidebar_folders(bool);
     void set_vertical_tabs_position(WebView::VerticalTabsPosition);
@@ -213,6 +223,11 @@ private:
         int count { 0 };
         int columns { 1 };
         int tile_width { 0 };
+        // FlameBird: the width the grid is laid out in, and the height of its rows.
+        int grid_width { 0 };
+        int tile_height { 0 };
+        bool fill_width { false };
+        bool centered { false };
         int height { 0 };
         // While the sidebar opens or closes, the tiles move between their grid in the open sidebar, at 0, and the
         // collapsed sidebar's one column, at 1, whose rows are this wide.
@@ -262,6 +277,7 @@ private:
 
     TabLayout m_tab_layout { TabLayout::Horizontal };
     bool m_pinned_tabs_in_rows { false };
+    EssentialsLayout m_essentials_layout;
     bool m_shows_sidebar_folders { true };
     WebView::VerticalTabsPosition m_vertical_tabs_position { WebView::VerticalTabsPosition::Left };
     int m_available_width { 0 };
@@ -361,6 +377,8 @@ private:
         QString title;
         QIcon icon;
         Optional<String> parent_folder_id;
+        // FlameBird: a folder's own color, which its icon takes.
+        Optional<QColor> color;
     };
     void add_rows(Vector<BookmarkItem> const&, int depth, Optional<String> parent_folder_id);
     int row_at(QPoint) const;
@@ -429,6 +447,11 @@ public:
 
     Tab* tab(int index) const { return as<Tab>(m_stacked_widget->widget(index)); }
     void set_current_tab(Tab*);
+    // FlameBird: two tabs can be split: while either is selected, both show side by side, with a divider between them
+    // that sets how much room each takes. The selected one is the one the toolbar works on.
+    void split_tabs(Tab& left, Tab& right);
+    void unsplit_tab(Tab&);
+    Tab* split_partner(Tab const&) const;
 
     WindowToolbar& toolbar() const { return *m_toolbar; }
     BookmarksBar& bookmarks_bar() const { return m_bookmarks_bar->bar(); }
@@ -468,6 +491,8 @@ public:
     };
     void set_sidebar_contents(SidebarContents);
     SidebarContents const& sidebar_contents() const { return m_sidebar_contents; }
+    // FlameBird: the buttons in the sidebar's top row and at its foot, by id (see SidebarButtons.h), in order.
+    void set_sidebar_buttons(Vector<String> top_ids, Vector<String> foot_ids);
 
     // FlameBird: the media center above the spaces, with the video in Picture-in-Picture, what is playing and the
     // tabs that make sound.
@@ -537,6 +562,8 @@ private:
     int vertical_tabs_layout_width() const;
     bool should_show_window_controls_in_tab_toolbar() const;
     bool vertical_tabs_hold_window_controls() const;
+    // FlameBird: whether the window buttons were placed in one of the sidebar's rows.
+    bool sidebar_rows_place_window_controls() const;
     int sidebar_ladybird_button_inset(bool after_window_controls) const;
     bool toolbar_is_in_sidebar() const;
     int vertical_tabs_header_spacing() const;
@@ -609,6 +636,21 @@ private:
     void size_hidden_pages_like_the_current_one();
 
     QStackedWidget* m_stacked_widget { nullptr };
+    struct SplitGroup {
+        QPointer<Tab> left;
+        QPointer<Tab> right;
+        qreal ratio { 0.5 };
+    };
+    Vector<SplitGroup> m_split_groups;
+    QPointer<Tab> m_split_shown_partner;
+    QWidget* m_split_handle { nullptr };
+    QWidget* m_split_left_marker { nullptr };
+    QWidget* m_split_right_marker { nullptr };
+    bool m_applying_split_layout { false };
+    SplitGroup* split_group_of(Tab const*);
+    void apply_split_layout();
+    void set_split_ratio_from(int x);
+    friend class SplitHandle;
     QToolButton* m_new_tab_button { nullptr };
     QToolButton* m_all_tabs_button { nullptr };
     bool m_show_all_tabs_button { true };
@@ -635,6 +677,16 @@ private:
     QWidget* m_media_center { nullptr };
     // Holds the Picture-in-Picture view at the video's aspect ratio.
     SidebarPipFrame* m_sidebar_pip_frame { nullptr };
+    // FlameBird: what is playing, with its controls, its volume and the Picture-in-Picture view.
+    MediaCard* m_media_card { nullptr };
+    // The window the Picture-in-Picture view is in while it is out of the sidebar.
+    QPointer<QWidget> m_sidebar_pip_popout;
+    Gfx::IntSize m_sidebar_pip_aspect_ratio { 16, 9 };
+    // The tab that last made sound, whose volume the card sets.
+    QPointer<Tab> m_media_tab;
+    Tab* media_card_tab() const;
+    void pop_out_sidebar_pip();
+    void return_sidebar_pip();
     QPointer<QWidget> m_sidebar_pip;
     QWidget* m_media_center_rows { nullptr };
     // With the tabs along the top, the current space shows as a button before them, with a menu of the others.
@@ -645,8 +697,11 @@ private:
     QWidget* space_change_target() const;
     Vector<QWidget*> space_change_targets() const;
     QPixmap picture_for_space_change(QWidget& target) const;
+    // Whether the pictures of a space change include the address field's panel, which otherwise stays live above them.
     void update_space_button();
     SidebarContents m_sidebar_contents;
+    Vector<String> m_sidebar_top_buttons { "menu"_string, "spacer"_string, "navigation"_string };
+    Vector<QToolButton*> m_sidebar_top_extra_buttons;
     // The current space's colors, which tint the sidebar or the strip of tabs.
     Vector<QColor> m_space_colors;
     bool m_is_private_window { false };

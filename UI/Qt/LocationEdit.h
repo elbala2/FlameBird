@@ -118,6 +118,7 @@ private:
     int in_use_chips_width_beyond_icons() const;
     int trailing_text_margin() const;
     void update_trailing_item_positions();
+    void update_site_settings_button_visibility();
     void update_chrome_style();
     void update_location_icon();
     void update_editing_icon();
@@ -144,6 +145,9 @@ private:
     Autocomplete* m_autocomplete { nullptr };
     QToolButton* m_leading_icon_button { nullptr };
     bool m_shows_site_settings_button { false };
+    // FlameBird: whether the site settings button shows its icon and takes clicks, which it does only while the
+    // pointer is over the field or its panel is open.
+    Optional<bool> m_site_settings_button_revealed;
     bool m_shows_editing_icon { false };
     QPointer<QWidget> m_site_settings_popover;
     QPointer<QMenu> m_context_menu;

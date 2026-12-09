@@ -506,23 +506,22 @@ QString location_edit_style_sheet(QPalette const& palette)
     auto const& panel = Theme::panel();
 
     auto surface_color = over(chrome.field, chrome.toolbar);
-    // Hovering the field deepens its fill a little, to show that it can be clicked.
-    auto hover_color = over(chrome.hover, surface_color);
-    if (chrome.field.alpha() < 255) {
-        auto hover_field = chrome.field;
-        hover_field.setAlphaF(hover_field.alphaF() + 0.03f);
-        hover_color = over(hover_field, chrome.toolbar);
-    }
     auto focus_color = chrome.field_focused;
     // The not secure pill deepens a little on hover and press, toward its ink.
     auto warning_hover = mix(chrome.warning_fill, chrome.warning_ink, 0.08);
     auto warning_pressed = mix(chrome.warning_fill, chrome.warning_ink, 0.16);
 
-    auto surface = style_sheet_color(surface_color);
-    auto hover = style_sheet_color(hover_color);
+    // FlameBird: at rest the field is see-through, as the sidebar's media card: a veil of the text's color with a faint
+    // edge, through which the space's colors show. Under the pointer and while it is edited, it is solid.
+    auto veil = chrome.text;
+    veil.setAlpha(20);
+    auto veil_edge = chrome.text;
+    veil_edge.setAlpha(34);
+    auto surface = style_sheet_color(veil);
+    auto hover = style_sheet_color(focus_color);
     auto focus = style_sheet_color(focus_color);
-    auto border = style_sheet_color(chrome.field_edge.alpha() ? chrome.field_edge : surface_color);
-    auto hover_border = style_sheet_color(chrome.field_edge.alpha() ? chrome.field_edge : hover_color);
+    auto border = style_sheet_color(veil_edge);
+    auto hover_border = style_sheet_color(chrome.field_edge.alpha() ? chrome.field_edge : veil_edge);
     // NB: The focus ring is drawn right outside the field's edge, so the focused field's own border keeps to its fill.
     auto focus_border = style_sheet_color(chrome.field_edge.alpha() ? chrome.field_edge : focus_color);
     auto text = style_sheet_color(chrome.text);
@@ -542,8 +541,8 @@ QLineEdit#LadybirdLocationEdit {{
     background: {0};
     border: 1px solid {2};
     border-radius: {16}px;
-    min-height: 26px;
-    max-height: 26px;
+    min-height: 32px;
+    max-height: 32px;
     padding: 0 8px;
     placeholder-text-color: {5};
 }}

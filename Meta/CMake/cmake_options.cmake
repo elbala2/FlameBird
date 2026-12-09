@@ -66,7 +66,7 @@ endif()
 set(LADYBIRD_RELEASE_STAGE "Alpha")
 
 # Like other browsers, our Linux packages keep Ladybird in a directory of its own.
-set(LADYBIRD_PACKAGE_INSTALL_PREFIX "/opt/ladybird")
+set(LADYBIRD_PACKAGE_INSTALL_PREFIX "/opt/flamebird")
 
 option(ENABLE_ADDRESS_SANITIZER "Enable address sanitizer testing in gcc/clang" OFF)
 option(ENABLE_MEMORY_SANITIZER "Enable memory sanitizer testing in gcc/clang" OFF)

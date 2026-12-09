@@ -48,6 +48,8 @@ public:
     // clients, present and future, since a client can reconnect while the Browser's word stands.
     void set_playback_group_authorization(u64 tab_id, Audio::PlaybackGroupId, Audio::PlaybackGroupAuthorization);
     void set_playback_group_mute_state(u64 tab_id, Audio::PlaybackGroupId, Audio::PlaybackGroupMuteState);
+    // FlameBird: the user's volume for the group, from 0 to 1.
+    void set_playback_group_gain(u64 tab_id, Audio::PlaybackGroupId, float gain);
 
 private:
     struct Tab {
@@ -64,6 +66,7 @@ private:
     HashTable<u64> m_tabs_with_capture_permission;
     HashMap<u64, HashTable<Audio::PlaybackGroupId>> m_authorized_playback_groups;
     HashMap<u64, HashTable<Audio::PlaybackGroupId>> m_muted_playback_groups;
+    HashMap<u64, HashMap<Audio::PlaybackGroupId, float>> m_playback_group_gains;
     RefPtr<Audio::CaptureDevices> m_capture_devices;
     int m_next_client_id { 1 };
     Audio::AudioOutput m_audio_output { Audio::AudioOutput::Platform };

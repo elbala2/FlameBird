@@ -1138,9 +1138,18 @@
                             <label for="show-sidebar-button">Show sidebar button</label>
                             <input id="show-sidebar-button" type="checkbox" switch />
                         </div>
-                        <div class="card-group inline-container control-row">
-                            <label for="always-show-scrollbars">Always show scrollbars</label>
-                            <input id="always-show-scrollbars" type="checkbox" switch />
+                        <div class="card-group inline-container">
+                            <span>
+                                Scrollbars
+                                <p class="description">
+                                    Overlay scrollbars are thin and float over the page, as in Firefox: they widen when
+                                    the pointer is over them and fade away a moment after scrolling stops.
+                                </p>
+                            </span>
+                            <div id="scrollbar-style" class="segmented" role="radiogroup" aria-label="Scrollbars">
+                                <label><input type="radio" name="scrollbar-style" value="classic" />Always shown</label>
+                                <label><input type="radio" name="scrollbar-style" value="overlay" />Overlay</label>
+                            </div>
                         </div>
                         <div class="card-group inline-container control-row" id="show-menu-bar-group">
                             <label for="show-menu-bar">Show system menu bar</label>

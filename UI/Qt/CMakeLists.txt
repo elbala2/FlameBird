@@ -24,6 +24,8 @@ add_library(ladybird_impl STATIC
     SpaceStore.cpp
     CommandBar.cpp
     SpaceColorPicker.cpp
+    SpaceEditor.cpp
+    SpaceIcons.cpp
     CustomizeSidebar.cpp
     BookmarkPopover.cpp
     Bookmarks.cpp
@@ -50,6 +52,7 @@ add_library(ladybird_impl STATIC
     JavaScriptDialog.cpp
     LadybirdButton.cpp
     LocationEdit.cpp
+    MediaCard.cpp
     Menu.cpp
     NativeTextEditingLineEdit.cpp
     NativeWindowContainer.cpp

@@ -278,6 +278,13 @@ public:
     // FlameBird: tabs filed in the sidebar's bookmark folders. Each is the open page of a bookmark in its folder, and
     // is parked out of the tab strip, still alive, while another tab is selected.
     void file_tab_in_folder(Tab&, String const& folder_id);
+    // FlameBird: a tab pinned to the space is a bookmark at the top level of the space's folders, whose open page it
+    // stays, above the folders. Unpinning it turns it back into a plain tab.
+    void pin_tab_to_space(Tab&);
+    // FlameBird: closes an essential's page, which stays closed, back on the essential's own page, until it is selected.
+    void close_essential(Tab&);
+    void unpin_folder_entry(String const& bookmark_id);
+    bool can_pin_tab_to_space(Tab const&) const;
     void open_folder_entry(String const& bookmark_id);
     // Closes the open tab of a folder's bookmark, which stays in its folder.
     void close_folder_entry(String const& bookmark_id);
@@ -291,6 +298,10 @@ public:
     void switch_to_adjacent_space(int direction);
     void create_space();
     void rename_space(String const& space_id);
+    // FlameBird: the space's name, icon and theme colors, in one dialog.
+    void edit_space(String const& space_id);
+    // FlameBird: the spaces to switch to, then what can be done with the current one.
+    void fill_space_menu(QMenu&);
     void set_space_icon(String const& space_id, String icon);
     void choose_space_icon(String const& space_id);
     void set_space_colors(String const& space_id, Vector<String> colors);
@@ -378,6 +389,7 @@ private:
     bool park_tab(Tab&);
     void restore_parked_tab(Tab&);
     void park_folder_tab(Tab&);
+    void file_tab_in_folder_at(Tab&, Optional<String> const& folder_id, size_t index);
     void unpark_folder_tab(Tab&);
     void folder_entries_changed();
     Qt::Edges resize_edges_for_position(QPoint const&) const;

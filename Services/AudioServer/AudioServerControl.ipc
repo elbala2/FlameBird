@@ -23,4 +23,7 @@ endpoint AudioServerControl
     // The playback groups the user has muted: their streams play into nothing, whether or not they are authorized.
     mute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) =|
     unmute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) =|
+
+    // FlameBird: how loud the group plays, from 0 to 1, as the user set it for the tab.
+    set_playback_group_gain(u64 tab_id, Audio::PlaybackGroupId group, float gain) =|
 }

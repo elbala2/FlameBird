@@ -26,6 +26,8 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPushButton>
+#include <QScrollArea>
 #include <QVBoxLayout>
 #include <QVariantAnimation>
 
@@ -302,10 +304,79 @@ private:
     qreal m_knob { 0 };
 };
 
-// FlameBird: the buttons at the foot of the sidebar, chosen by dragging. The strip at the top stands for the foot, in
-// its order; the grid below holds the buttons that are not in it. A button dragged into the strip joins it where it is
-// dropped, one dragged within it moves, and one dragged out of it leaves. A click on a button in the grid adds it, and a
-// double click on one in the strip takes it out.
+// FlameBird: a setting with a few choices: its name, a line of detail, and the choices side by side, the chosen one
+// filled in the accent color.
+class ChoiceRow final : public QWidget {
+public:
+    ChoiceRow(QWidget& parent, QString const& title, QString const& detail, Vector<std::pair<QString, int>> choices)
+        : QWidget(&parent)
+    {
+        setAccessibleName(title);
+        auto* layout = new QHBoxLayout(this);
+        layout->setContentsMargins(10, 7, 8, 7);
+        layout->setSpacing(8);
+        auto* labels = new QVBoxLayout;
+        labels->setSpacing(1);
+        m_title = new QLabel(title, this);
+        m_detail = new QLabel(detail, this);
+        m_detail->setWordWrap(true);
+        m_detail->setVisible(!detail.isEmpty());
+        labels->addWidget(m_title);
+        labels->addWidget(m_detail);
+        layout->addLayout(labels, 1);
+        auto* buttons = new QHBoxLayout;
+        buttons->setSpacing(2);
+        for (auto const& [label, value] : choices) {
+            auto* button = new QPushButton(label, this);
+            button->setCheckable(true);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setFocusPolicy(Qt::TabFocus);
+            button->setMinimumWidth(28);
+            button->setFixedHeight(26);
+            QObject::connect(button, &QPushButton::clicked, this, [this, value] {
+                set_value(value);
+                if (on_change)
+                    on_change(value);
+            });
+            buttons->addWidget(button);
+            m_buttons.append({ button, value });
+        }
+        layout->addLayout(buttons);
+    }
+
+    Function<void(int)> on_change;
+
+    void set_value(int value)
+    {
+        for (auto const& [button, button_value] : m_buttons)
+            button->setChecked(button_value == value);
+    }
+
+    void apply_colors()
+    {
+        auto const& panel = Theme::panel();
+        m_title->setStyleSheet(QStringLiteral("color: %1;").arg(panel.text.name()));
+        m_detail->setStyleSheet(QStringLiteral("color: %1;").arg(panel.muted.name()));
+        auto accent = Theme::accent();
+        auto style = QStringLiteral("QPushButton { border: none; border-radius: 7px; padding: 0 8px; background: %1; color: %2; }"
+                                    " QPushButton:hover { background: %3; }"
+                                    " QPushButton:checked { background: %4; color: white; font-weight: 600; }")
+                         .arg(panel.control.name(QColor::HexArgb), panel.body.name(QColor::HexArgb), panel.pressed.name(QColor::HexArgb), accent.name(QColor::HexArgb));
+        for (auto const& [button, value] : m_buttons)
+            button->setStyleSheet(style);
+    }
+
+private:
+    QLabel* m_title { nullptr };
+    QLabel* m_detail { nullptr };
+    Vector<std::pair<QPushButton*, int>> m_buttons;
+};
+
+// FlameBird: the buttons in the sidebar's top row and at its foot, chosen by dragging. Each strip stands for a row in
+// its order; the grid below holds the buttons that are not in either row (plus a flexible space, which can be added as
+// often as wanted). A button dragged into a strip joins it where it is dropped, one dragged within or between strips
+// moves, and one dragged out leaves. A click on an available button adds it, and a double click on one in a strip
+// takes it out.
 class SidebarButtonsEditor final : public QWidget {
 public:
     explicit SidebarButtonsEditor(QWidget& parent)
@@ -316,51 +387,66 @@ public:
         update_height();
     }
 
-    Function<void(Vector<String> const&)> on_change;
+    Function<void(Vector<String> const&, Vector<String> const&)> on_change;
 
-    void set_ids(Vector<String> ids)
+    void set_ids(Vector<String> top_ids, Vector<String> foot_ids)
     {
-        if (m_drag.has_value() || m_ids == ids)
+        if (m_drag.has_value() || (m_top_ids == top_ids && m_foot_ids == foot_ids))
             return;
-        m_ids = AK::move(ids);
+        m_top_ids = AK::move(top_ids);
+        m_foot_ids = AK::move(foot_ids);
         update_height();
         update();
     }
 
 private:
     static constexpr int LABEL_HEIGHT = 20;
-    static constexpr int STRIP_HEIGHT = 48;
-    static constexpr int STRIP_TILE = 32;
+    static constexpr int STRIP_HEIGHT = 44;
+    static constexpr int STRIP_GAP_Y = 10;
+    static constexpr int STRIP_TILE = 30;
     static constexpr int STRIP_GAP = 3;
     static constexpr int GRID_GAP = 6;
     static constexpr int GRID_COLUMNS = 4;
-    static constexpr int GRID_TILE_HEIGHT = 62;
+    static constexpr int GRID_TILE_HEIGHT = 58;
 
     struct Drag {
         String id;
-        bool from_strip { false };
+        Optional<SidebarButtonRow> source_row;
+        Optional<size_t> source_index;
         QPointF position;
         bool started { false };
         QPointF press_position;
     };
 
-    QRectF strip_rect() const { return QRectF(4, LABEL_HEIGHT, width() - 8, STRIP_HEIGHT); }
-    qreal grid_top() const { return strip_rect().bottom() + 14 + LABEL_HEIGHT; }
+    Vector<String>& row_ids(SidebarButtonRow row) { return row == SidebarButtonRow::Top ? m_top_ids : m_foot_ids; }
+    Vector<String> const& row_ids(SidebarButtonRow row) const { return row == SidebarButtonRow::Top ? m_top_ids : m_foot_ids; }
+
+    QRectF strip_rect(SidebarButtonRow row) const
+    {
+        auto top_y = static_cast<qreal>(LABEL_HEIGHT);
+        if (row == SidebarButtonRow::Top)
+            return QRectF(4, top_y, width() - 8, STRIP_HEIGHT);
+        auto foot_y = top_y + STRIP_HEIGHT + STRIP_GAP_Y + LABEL_HEIGHT;
+        return QRectF(4, foot_y, width() - 8, STRIP_HEIGHT);
+    }
+
+    qreal grid_label_top() const { return strip_rect(SidebarButtonRow::Foot).bottom() + 12; }
+    qreal grid_top() const { return grid_label_top() + LABEL_HEIGHT; }
 
     Vector<String> available_ids() const
     {
         Vector<String> ids;
         for (auto const& kind : sidebar_button_kinds) {
             auto id = MUST(String::from_utf8(kind.id));
-            if (!m_ids.contains_slow(id))
+            if (kind.is_spacer || (!m_top_ids.contains_slow(id) && !m_foot_ids.contains_slow(id)))
                 ids.append(id);
         }
         return ids;
     }
 
-    QRectF strip_tile_rect(size_t index) const
+    QRectF strip_tile_rect(SidebarButtonRow row, size_t index) const
     {
-        auto strip = strip_rect();
+        auto strip = strip_rect(row);
         return QRectF(strip.left() + 6 + (index * (STRIP_TILE + STRIP_GAP)), strip.top() + ((STRIP_HEIGHT - STRIP_TILE) / 2.0), STRIP_TILE, STRIP_TILE);
     }
 
@@ -374,33 +460,41 @@ private:
 
     void update_height()
     {
-        auto rows = max<size_t>(1, (sidebar_button_kinds.size() + GRID_COLUMNS - 1) / GRID_COLUMNS);
+        auto count = max<size_t>(1, available_ids().size());
+        auto rows = (count + GRID_COLUMNS - 1) / GRID_COLUMNS;
         setFixedHeight(static_cast<int>(grid_top() + (rows * (GRID_TILE_HEIGHT + GRID_GAP)) + 4));
     }
 
-    // The strip's tiles as laid out while dragging, without the one being dragged.
-    Vector<String> strip_ids_without_drag() const
+    // The strip's tiles as laid out while dragging, without the exact tile being dragged.
+    Vector<String> strip_ids_without_drag(SidebarButtonRow row) const
     {
+        auto const& source = row_ids(row);
         Vector<String> ids;
-        for (auto const& id : m_ids) {
-            if (m_drag.has_value() && m_drag->started && m_drag->from_strip && m_drag->id == id)
+        for (size_t index = 0; index < source.size(); ++index) {
+            if (m_drag.has_value() && m_drag->started && m_drag->source_row == row && m_drag->source_index == index)
                 continue;
-            ids.append(id);
+            ids.append(source[index]);
         }
         return ids;
     }
 
-    bool drag_is_over_strip() const
+    Optional<SidebarButtonRow> target_row_for_drag() const
     {
-        return m_drag.has_value() && m_drag->started && strip_rect().adjusted(-12, -16, 12, 16).contains(m_drag->position);
+        if (!m_drag.has_value() || !m_drag->started)
+            return {};
+        for (auto row : { SidebarButtonRow::Top, SidebarButtonRow::Foot }) {
+            if (strip_rect(row).adjusted(-10, -10, 10, 10).contains(m_drag->position) && sidebar_button_fits_row(m_drag->id, row))
+                return row;
+        }
+        return {};
     }
 
-    size_t insertion_index() const
+    size_t insertion_index(SidebarButtonRow row) const
     {
-        auto ids = strip_ids_without_drag();
+        auto ids = strip_ids_without_drag(row);
         size_t index = 0;
         for (; index < ids.size(); ++index) {
-            if (m_drag->position.x() < strip_tile_rect(index).center().x())
+            if (m_drag->position.x() < strip_tile_rect(row, index).center().x())
                 break;
         }
         return index;
@@ -408,19 +502,23 @@ private:
 
     struct Hit {
         String id;
-        bool in_strip { false };
+        Optional<SidebarButtonRow> row;
+        Optional<size_t> index;
     };
 
     Optional<Hit> hit_at(QPointF point) const
     {
-        for (size_t index = 0; index < m_ids.size(); ++index) {
-            if (strip_tile_rect(index).contains(point))
-                return Hit { m_ids[index], true };
+        for (auto row : { SidebarButtonRow::Top, SidebarButtonRow::Foot }) {
+            auto const& ids = row_ids(row);
+            for (size_t index = 0; index < ids.size(); ++index) {
+                if (strip_tile_rect(row, index).contains(point))
+                    return Hit { ids[index], row, index };
+            }
         }
         auto available = available_ids();
         for (size_t index = 0; index < available.size(); ++index) {
             if (grid_tile_rect(index).contains(point))
-                return Hit { available[index], false };
+                return Hit { available[index], {}, {} };
         }
         return {};
     }
@@ -430,7 +528,7 @@ private:
         update_height();
         update();
         if (on_change)
-            on_change(m_ids);
+            on_change(m_top_ids, m_foot_ids);
     }
 
     void paint_icon(QPainter& painter, StringView id, QRectF const& area, QColor const& color) const
@@ -454,14 +552,60 @@ private:
         painter.setPen(QPen(panel.separator_soft, 1));
         painter.setBrush(hovered ? panel.pressed : panel.control);
         painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
-        paint_icon(painter, id, QRectF(rect.left(), rect.top() + 6, rect.width(), 26), panel.body);
+        paint_icon(painter, id, QRectF(rect.left(), rect.top() + 5, rect.width(), 24), panel.body);
         auto font = this->font();
-        font.setPointSizeF(font.pointSizeF() * 0.85);
+        font.setPointSizeF(font.pointSizeF() * 0.82);
         painter.setFont(font);
         painter.setPen(panel.muted);
         auto label = QFontMetrics(font).elidedText(qstring_from_ak_string(kind->label), Qt::ElideRight, static_cast<int>(rect.width()) - 8);
-        painter.drawText(QRectF(rect.left() + 4, rect.top() + 34, rect.width() - 8, 22), Qt::AlignHCenter | Qt::AlignTop, label);
+        painter.drawText(QRectF(rect.left() + 4, rect.top() + 31, rect.width() - 8, 22), Qt::AlignHCenter | Qt::AlignTop, label);
         painter.restore();
+    }
+
+    void paint_strip(QPainter& painter, SidebarButtonRow row, QString const& heading, Optional<SidebarButtonRow> target_row, QFont const& small_font) const
+    {
+        auto const& panel = Theme::panel();
+        auto strip = strip_rect(row);
+        painter.setFont(small_font);
+        painter.setPen(panel.muted);
+        painter.drawText(QRectF(10, strip.top() - LABEL_HEIGHT, width() - 20, LABEL_HEIGHT - 4), Qt::AlignLeft | Qt::AlignVCenter, heading);
+
+        auto over_strip = target_row == row;
+        painter.setPen(QPen(over_strip ? Theme::accent() : panel.separator, over_strip ? 1.5 : 1, over_strip ? Qt::SolidLine : Qt::DashLine));
+        painter.setBrush(panel.page);
+        painter.drawRoundedRect(strip.adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
+
+        auto ids = strip_ids_without_drag(row);
+        Optional<size_t> gap;
+        if (over_strip)
+            gap = insertion_index(row);
+        for (size_t index = 0, slot = 0; index < ids.size(); ++index, ++slot) {
+            if (gap.has_value() && *gap == index)
+                ++slot;
+            auto rect = strip_tile_rect(row, slot);
+            auto hovered = !m_drag.has_value() && m_hovered.has_value() && m_hovered->row == row && m_hovered->index == index;
+            if (hovered) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(panel.control);
+                painter.drawRoundedRect(rect, 8, 8);
+            } else if (ids[index] == SIDEBAR_SPACER_ID) {
+                painter.setPen(QPen(panel.separator_soft, 1, Qt::DashLine));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 7, 7);
+            }
+            paint_icon(painter, ids[index], rect, ids[index] == SIDEBAR_SPACER_ID ? panel.muted : panel.body);
+        }
+        if (gap.has_value()) {
+            auto rect = strip_tile_rect(row, *gap);
+            painter.setPen(QPen(Theme::accent(), 1.5, Qt::DashLine));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 8, 8);
+        }
+        if (ids.is_empty() && !gap.has_value()) {
+            painter.setPen(panel.muted);
+            painter.setFont(small_font);
+            painter.drawText(strip, Qt::AlignCenter, "Drag buttons here");
+        }
     }
 
     virtual void paintEvent(QPaintEvent*) override
@@ -472,58 +616,20 @@ private:
 
         auto small_font = font();
         small_font.setPointSizeF(small_font.pointSizeF() * 0.9);
-        painter.setFont(small_font);
-        painter.setPen(panel.muted);
-        painter.drawText(QRectF(10, 0, width() - 20, LABEL_HEIGHT - 4), Qt::AlignLeft | Qt::AlignVCenter, "In the sidebar — drag to reorder, out to remove");
+        auto target_row = target_row_for_drag();
 
-        // The strip, which lights up while a button can be dropped into it.
-        auto strip = strip_rect();
-        auto over_strip = drag_is_over_strip();
-        painter.setPen(QPen(over_strip ? Theme::accent() : panel.separator, over_strip ? 1.5 : 1, over_strip ? Qt::SolidLine : Qt::DashLine));
-        painter.setBrush(panel.page);
-        painter.drawRoundedRect(strip.adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
-
-        auto ids = strip_ids_without_drag();
-        Optional<size_t> gap;
-        if (over_strip)
-            gap = insertion_index();
-        for (size_t index = 0, slot = 0; index < ids.size(); ++index, ++slot) {
-            if (gap.has_value() && *gap == index)
-                ++slot;
-            auto rect = strip_tile_rect(slot);
-            auto hovered = !m_drag.has_value() && m_hovered.has_value() && m_hovered->in_strip && m_hovered->id == ids[index];
-            if (hovered) {
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(panel.control);
-                painter.drawRoundedRect(rect, 8, 8);
-            }
-            paint_icon(painter, ids[index], rect, panel.body);
-        }
-        if (gap.has_value()) {
-            auto rect = strip_tile_rect(*gap);
-            painter.setPen(QPen(Theme::accent(), 1.5, Qt::DashLine));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 8, 8);
-        }
-        if (ids.is_empty() && !gap.has_value()) {
-            painter.setPen(panel.muted);
-            painter.setFont(small_font);
-            painter.drawText(strip, Qt::AlignCenter, "Drag buttons here");
-        }
+        paint_strip(painter, SidebarButtonRow::Top, "Top of sidebar — drag to reorder, out to remove", target_row, small_font);
+        paint_strip(painter, SidebarButtonRow::Foot, "Foot of sidebar — drag to reorder, out to remove", target_row, small_font);
 
         painter.setPen(panel.muted);
         painter.setFont(small_font);
-        painter.drawText(QRectF(10, strip.bottom() + 14, width() - 20, LABEL_HEIGHT - 4), Qt::AlignLeft | Qt::AlignVCenter, "Available — drag into the sidebar, or click to add");
+        painter.drawText(QRectF(10, grid_label_top(), width() - 20, LABEL_HEIGHT - 4), Qt::AlignLeft | Qt::AlignVCenter, "Available — drag into either row, or click to add");
 
         auto available = available_ids();
         for (size_t index = 0; index < available.size(); ++index) {
-            auto dragged = m_drag.has_value() && m_drag->started && !m_drag->from_strip && m_drag->id == available[index];
-            auto hovered = !m_drag.has_value() && m_hovered.has_value() && !m_hovered->in_strip && m_hovered->id == available[index];
+            auto dragged = m_drag.has_value() && m_drag->started && !m_drag->source_row.has_value() && m_drag->id == available[index];
+            auto hovered = !m_drag.has_value() && m_hovered.has_value() && !m_hovered->row.has_value() && m_hovered->id == available[index];
             paint_grid_tile(painter, available[index], grid_tile_rect(index), hovered, dragged ? 0.35 : 1.0);
-        }
-        if (available.is_empty()) {
-            painter.setPen(panel.muted);
-            painter.drawText(QRectF(4, grid_top(), width() - 8, GRID_TILE_HEIGHT), Qt::AlignCenter, "Every button is in the sidebar");
         }
 
         // The button being dragged follows the pointer.
@@ -543,7 +649,7 @@ private:
         auto hit = hit_at(event->position());
         if (!hit.has_value())
             return;
-        m_drag = Drag { hit->id, hit->in_strip, event->position(), false, event->position() };
+        m_drag = Drag { hit->id, hit->row, hit->index, event->position(), false, event->position() };
     }
 
     virtual void mouseMoveEvent(QMouseEvent* event) override
@@ -558,7 +664,8 @@ private:
             return;
         }
         auto hovered = hit_at(event->position());
-        auto changed = hovered.has_value() != m_hovered.has_value() || (hovered.has_value() && (hovered->id != m_hovered->id || hovered->in_strip != m_hovered->in_strip));
+        auto changed = hovered.has_value() != m_hovered.has_value()
+            || (hovered.has_value() && (hovered->id != m_hovered->id || hovered->row != m_hovered->row || hovered->index != m_hovered->index));
         if (changed) {
             m_hovered = hovered;
             setCursor(hovered.has_value() ? Qt::OpenHandCursor : Qt::ArrowCursor);
@@ -573,24 +680,27 @@ private:
         auto drag = m_drag.release_value();
         setCursor(Qt::OpenHandCursor);
         if (!drag.started) {
-            // A click on an available button adds it at the end.
-            if (!drag.from_strip) {
-                m_ids.append(drag.id);
+            // A click on an available button adds it at the end of its default row.
+            if (!drag.source_row.has_value()) {
+                auto belongs_on_top = drag.id == SIDEBAR_MENU_ID || drag.id == SIDEBAR_WINDOW_CONTROLS_ID || !sidebar_button_fits_row(drag.id, SidebarButtonRow::Foot);
+                auto target = belongs_on_top ? SidebarButtonRow::Top : SidebarButtonRow::Foot;
+                row_ids(target).append(drag.id);
                 changed();
             }
             update();
             return;
         }
         m_drag = drag;
-        auto over_strip = drag_is_over_strip();
-        auto index = over_strip ? insertion_index() : 0;
+        auto target_row = target_row_for_drag();
+        auto index = target_row.has_value() ? insertion_index(*target_row) : 0;
         m_drag.clear();
-        if (over_strip) {
-            m_ids.remove_all_matching([&](auto const& id) { return id == drag.id; });
-            m_ids.insert(min(index, m_ids.size()), drag.id);
+        if (drag.source_row.has_value() && drag.source_index.has_value())
+            row_ids(*drag.source_row).remove(*drag.source_index);
+        if (target_row.has_value()) {
+            auto& target_list = row_ids(*target_row);
+            target_list.insert(min(index, target_list.size()), drag.id);
             changed();
-        } else if (drag.from_strip) {
-            m_ids.remove_all_matching([&](auto const& id) { return id == drag.id; });
+        } else if (drag.source_row.has_value()) {
             changed();
         }
         update();
@@ -598,9 +708,9 @@ private:
 
     virtual void mouseDoubleClickEvent(QMouseEvent* event) override
     {
-        if (auto hit = hit_at(event->position()); hit.has_value() && hit->in_strip) {
+        if (auto hit = hit_at(event->position()); hit.has_value() && hit->row.has_value() && hit->index.has_value()) {
             m_drag.clear();
-            m_ids.remove_all_matching([&](auto const& id) { return id == hit->id; });
+            row_ids(*hit->row).remove(*hit->index);
             changed();
         }
     }
@@ -611,7 +721,8 @@ private:
         update();
     }
 
-    Vector<String> m_ids;
+    Vector<String> m_top_ids;
+    Vector<String> m_foot_ids;
     Optional<Drag> m_drag;
     Optional<Hit> m_hovered;
 };
@@ -635,10 +746,23 @@ CustomizeSidebar::CustomizeSidebar(BrowserWindow& window)
     setAttribute(Qt::WA_TranslucentBackground);
     setFixedWidth(PANEL_WIDTH);
 
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(16, 16, 16, 16);
+    // FlameBird: the panel's contents scroll when the window is too short for all of them.
+    auto* outer_layout = new QVBoxLayout(this);
+    outer_layout->setContentsMargins(8, 12, 8, 12);
+    m_scroll_area = new QScrollArea(this);
+    m_scroll_area->setFrameShape(QFrame::NoFrame);
+    m_scroll_area->setWidgetResizable(true);
+    m_scroll_area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll_area->setStyleSheet("QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }");
+    m_scroll_area->viewport()->setAutoFillBackground(false);
+    outer_layout->addWidget(m_scroll_area);
+    m_content = new QWidget;
+    m_content->setAutoFillBackground(false);
+    m_scroll_area->setWidget(m_content);
+
+    auto* layout = new QVBoxLayout(m_content);
+    layout->setContentsMargins(8, 4, 8, 4);
     layout->setSpacing(2);
-    layout->setSizeConstraint(QLayout::SetFixedSize);
 
     auto* title = new QLabel("Customize tabs and sidebar", this);
     auto title_font = ChromeStyle::chrome_title_font();
@@ -706,6 +830,31 @@ CustomizeSidebar::CustomizeSidebar(BrowserWindow& window)
     bind(m_autohide_toolbar, &WebView::TabSettings::autohide_toolbar);
     for (auto* row : { m_sidebar_on_right, m_autohide_sidebar, m_expand_on_hover, m_autohide_toolbar })
         layout->addWidget(row);
+
+    // FlameBird: how the essentials' grid is laid out, as Zen's.
+    m_essentials_heading = make_heading(*this, "Essentials");
+    layout->addWidget(m_essentials_heading);
+    auto update_tab_settings = [](auto change) {
+        auto settings = Application::settings().tab_settings();
+        change(settings);
+        Application::settings().set_tab_settings(settings);
+    };
+    m_essentials_columns = new ChoiceRow(*this, "Columns", "The most essentials to a row.", { { "1", 1 }, { "2", 2 }, { "3", 3 }, { "4", 4 }, { "5", 5 }, { "6", 6 } });
+    m_essentials_columns->on_change = [update_tab_settings](int value) {
+        update_tab_settings([value](auto& settings) { settings.essentials_max_columns = static_cast<u8>(value); });
+    };
+    m_essentials_fill = new SwitchRow(*this, "Fill the width", "The essentials of a row stretch to fill it, the last row's too.");
+    bind(m_essentials_fill, &WebView::TabSettings::essentials_fill_width);
+    m_essentials_centered = new SwitchRow(*this, "Centered", "A row that is not full sits in the middle.");
+    bind(m_essentials_centered, &WebView::TabSettings::essentials_centered);
+    m_essentials_size = new ChoiceRow(*this, "Size", {}, { { "S", 31 }, { "M", 40 }, { "L", 52 } });
+    m_essentials_size->on_change = [update_tab_settings](int value) {
+        update_tab_settings([value](auto& settings) { settings.essentials_tile_height = static_cast<u8>(value); });
+    };
+    layout->addWidget(m_essentials_columns);
+    layout->addWidget(m_essentials_fill);
+    layout->addWidget(m_essentials_centered);
+    layout->addWidget(m_essentials_size);
     m_buttons_heading = make_heading(*this, "Sidebar buttons");
     layout->addWidget(m_buttons_heading);
     m_buttons_note = new QLabel("Buttons can be arranged when everything is in the sidebar.", this);
@@ -713,9 +862,10 @@ CustomizeSidebar::CustomizeSidebar(BrowserWindow& window)
     m_buttons_note->setContentsMargins(10, 4, 10, 0);
     layout->addWidget(m_buttons_note);
     m_buttons_editor = new SidebarButtonsEditor(*this);
-    m_buttons_editor->on_change = [](Vector<String> const& ids) {
+    m_buttons_editor->on_change = [](Vector<String> const& top_ids, Vector<String> const& foot_ids) {
         auto settings = Application::settings().tab_settings();
-        settings.sidebar_buttons = serialize_sidebar_buttons(ids);
+        settings.sidebar_top_buttons = serialize_sidebar_buttons(top_ids);
+        settings.sidebar_buttons = serialize_sidebar_buttons(foot_ids);
         Application::settings().set_tab_settings(settings);
     };
     layout->addWidget(m_buttons_editor, 0, Qt::AlignHCenter);
@@ -741,12 +891,14 @@ void CustomizeSidebar::refresh()
     auto vertical = choice != LayoutChoice::AlongTheTop;
 
     auto const& panel = Theme::panel();
-    for (auto* label : findChildren<QLabel*>(Qt::FindDirectChildrenOnly)) {
+    for (auto* label : m_content->findChildren<QLabel*>(Qt::FindDirectChildrenOnly)) {
         auto is_title = label->objectName() == "title";
         label->setStyleSheet(QStringLiteral("color: %1;").arg((is_title ? panel.text : panel.muted).name()));
     }
-    for (auto* row : { m_essentials_as_icons, m_folders, m_space_switcher, m_new_tab_button, m_sidebar_on_right, m_autohide_sidebar, m_expand_on_hover, m_autohide_toolbar })
+    for (auto* row : { m_essentials_as_icons, m_folders, m_space_switcher, m_new_tab_button, m_sidebar_on_right, m_autohide_sidebar, m_expand_on_hover, m_autohide_toolbar, m_essentials_fill, m_essentials_centered })
         row->apply_colors();
+    m_essentials_columns->apply_colors();
+    m_essentials_size->apply_colors();
 
     for (auto* tile : m_layout_tiles) {
         tile->setChecked(tile->choice() == choice);
@@ -774,10 +926,22 @@ void CustomizeSidebar::refresh()
     m_expand_on_hover->set_checked(settings.vertical_tabs_expand_on_hover);
     m_autohide_toolbar->set_checked(settings.autohide_toolbar);
 
+    // The essentials' grid shows only in a sidebar, with the essentials as icons.
+    auto shows_essentials_grid = vertical && settings.show_essentials_as_icons;
+    for (auto* widget : { static_cast<QWidget*>(m_essentials_heading), static_cast<QWidget*>(m_essentials_columns), static_cast<QWidget*>(m_essentials_fill), static_cast<QWidget*>(m_essentials_size) })
+        widget->setVisible(shows_essentials_grid);
+    m_essentials_centered->setVisible(shows_essentials_grid && !settings.essentials_fill_width);
+    m_essentials_columns->set_value(settings.essentials_max_columns);
+    m_essentials_fill->set_checked(settings.essentials_fill_width);
+    m_essentials_centered->set_checked(settings.essentials_centered);
+    auto size = settings.essentials_tile_height >= 52 ? 52 : settings.essentials_tile_height >= 40 ? 40 : 31;
+    m_essentials_size->set_value(size);
+
     auto in_sidebar = choice == LayoutChoice::InTheSidebar;
     m_buttons_note->setVisible(!in_sidebar);
     m_buttons_editor->setVisible(in_sidebar);
-    m_buttons_editor->set_ids(parse_sidebar_buttons(settings.sidebar_buttons));
+    auto sidebar_buttons = parse_sidebar_button_rows(settings.sidebar_top_buttons, settings.sidebar_buttons);
+    m_buttons_editor->set_ids(AK::move(sidebar_buttons.top), AK::move(sidebar_buttons.foot));
 
     if (isVisible()) {
         adjustSize();
@@ -788,7 +952,11 @@ void CustomizeSidebar::refresh()
 
 void CustomizeSidebar::place()
 {
-    adjustSize();
+    // The panel is as tall as what it holds, unless that is taller than the window.
+    m_content->adjustSize();
+    auto content_height = m_content->sizeHint().height();
+    auto maximum_height = max(240, m_window.frameGeometry().height() - 24);
+    setFixedHeight(min(content_height + 24 + 4, maximum_height));
     // FlameBird: along the side of the window, as Firefox's, away from the sidebar so that its foot shows each change.
     auto window_rect = m_window.frameGeometry();
     auto const& settings = Application::settings().tab_settings();

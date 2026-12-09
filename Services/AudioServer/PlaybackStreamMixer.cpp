@@ -183,6 +183,16 @@ void PlaybackStreamMixer::set_group_mute_state(PlaybackGroupId group, PlaybackGr
     }
 }
 
+void PlaybackStreamMixer::set_group_gain(PlaybackGroupId group, float gain)
+{
+    MutexLocker locker(m_state->m_mutex);
+    gain = clamp(gain, 0.0f, 1.0f);
+    if (gain >= 1.0f)
+        m_state->m_group_gains.remove(group);
+    else
+        m_state->m_group_gains.set(group, gain);
+}
+
 void PlaybackStreamMixer::group_became_audible(PlaybackGroupId group)
 {
     {
@@ -530,6 +540,11 @@ ReadonlySpan<float> PlaybackStreamMixer::MixState::mix_into(Span<float> output_b
             if (!group_mix.has_samples)
                 continue;
             auto samples = group_mix.samples.span();
+            // FlameBird: the user's volume for the group applies before it is measured, so a silenced tab is not heard.
+            if (auto gain = m_group_gains.get(group); gain.has_value()) {
+                for (auto& sample : samples)
+                    sample *= *gain;
+            }
             group_mix.peak = 0;
             for (auto sample : samples)
                 group_mix.peak = max(group_mix.peak, fabsf(sample));

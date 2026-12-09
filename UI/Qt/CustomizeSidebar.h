@@ -14,12 +14,15 @@
 class QLabel;
 class QVBoxLayout;
 
+class QScrollArea;
+
 namespace Ladybird {
 
 class BrowserWindow;
 class LayoutTile;
 class SidebarButtonsEditor;
 class SwitchRow;
+class ChoiceRow;
 
 // FlameBird: a panel to choose where the tabs go and what the sidebar (or the strip along the top) shows, as in
 // Firefox's Customize Sidebar. What it offers depends on the chosen layout, and every change applies at once.
@@ -52,6 +55,13 @@ private:
     SwitchRow* m_autohide_sidebar { nullptr };
     SwitchRow* m_expand_on_hover { nullptr };
     SwitchRow* m_autohide_toolbar { nullptr };
+    QLabel* m_essentials_heading { nullptr };
+    ChoiceRow* m_essentials_columns { nullptr };
+    SwitchRow* m_essentials_fill { nullptr };
+    SwitchRow* m_essentials_centered { nullptr };
+    ChoiceRow* m_essentials_size { nullptr };
+    QWidget* m_content { nullptr };
+    QScrollArea* m_scroll_area { nullptr };
     QLabel* m_buttons_heading { nullptr };
     QLabel* m_buttons_note { nullptr };
     SidebarButtonsEditor* m_buttons_editor { nullptr };

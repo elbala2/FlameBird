@@ -70,11 +70,8 @@ struct Appearance {
     bool show_all_tabs_button { true };
     bool show_sidebar_button { true };
     bool show_menu_bar { false };
-#if defined(AK_OS_MACOS)
+    // FlameBird: overlay scrollbars, which fade away as in Firefox, unless the user asks for them to stay.
     bool always_show_scrollbars { false };
-#else
-    bool always_show_scrollbars { true };
-#endif
     ShowBookmarksBar show_bookmarks_bar { ShowBookmarksBar::Never };
     ThemePreference interface_theme { ThemePreference::System };
     ThemePreference website_color_scheme { ThemePreference::System };
@@ -125,8 +122,19 @@ struct TabSettings {
     bool show_sidebar_folders { true };
     bool show_space_switcher { true };
     bool show_sidebar_new_tab_button { true };
-    // FlameBird: the buttons at the foot of the sidebar, in order, as ids separated by commas (see SidebarButtons.h).
-    String sidebar_buttons { "downloads"_string };
+    // FlameBird: the buttons in the sidebar's top row and at its foot, in order, as ids separated by commas (see
+    // SidebarButtons.h). A "spacer" takes the room left in its row.
+    String sidebar_top_buttons { "menu,spacer,navigation"_string };
+    String sidebar_buttons { "spacer,downloads"_string };
+    // FlameBird: how the essentials' grid is laid out. At most this many to a row; the tiles of a row stretch to fill
+    // it, or keep the width of a full row's tiles and sit at the start or in the middle of it; and their height.
+    u8 essentials_max_columns { 4 };
+    bool essentials_fill_width { true };
+    bool essentials_centered { false };
+    u8 essentials_tile_height { 31 };
+    // FlameBird: the search engines the command bar searches with and asks for suggestions, by name, separated by
+    // commas. None means the default search engine alone.
+    String command_bar_search_engines;
     Optional<u16> vertical_tabs_expanded_width;
     // A tab that was hidden for this many minutes is discarded, unless it does something the user would notice. Zero
     // means that tabs are kept however long they are hidden.
@@ -359,6 +367,7 @@ public:
     SearchEngineSettings const& search_engine_settings() const { return m_search_engine_settings; }
     void set_search_engine_settings(SearchEngineSettings);
     Optional<SearchEngine> find_search_engine_by_name(StringView name) const;
+    ReadonlySpan<SearchEngine> custom_search_engines() const { return m_custom_search_engines; }
 
     static Optional<SearchEngine> parse_custom_search_engine(JsonValue const&);
     void add_custom_search_engine(SearchEngine);

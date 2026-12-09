@@ -1,7 +1,8 @@
 const showAllTabsButton = document.querySelector("#show-all-tabs-button");
 const showSidebarButton = document.querySelector("#show-sidebar-button");
 const showMenuBar = document.querySelector("#show-menu-bar");
-const alwaysShowScrollbars = document.querySelector("#always-show-scrollbars");
+// FlameBird: the scrollbars are either always shown, or overlay ones that fade away as in Firefox.
+const scrollbarStyle = document.querySelector("#scrollbar-style");
 const showMenuBarGroup = document.querySelector("#show-menu-bar-group");
 const windowDecorations = document.querySelector("#use-client-side-window-decorations");
 const windowDecorationsGroup = document.querySelector("#window-decorations-group");
@@ -44,7 +45,7 @@ const loadSettings = settings => {
     showAllTabsButton.checked = !!APPEARANCE.showAllTabsButton;
     showSidebarButton.checked = !!APPEARANCE.showSidebarButton;
     showMenuBar.checked = !!APPEARANCE.showMenuBar;
-    alwaysShowScrollbars.checked = !!APPEARANCE.alwaysShowScrollbars;
+    setSegmentedValue(scrollbarStyle, APPEARANCE.alwaysShowScrollbars ? "classic" : "overlay");
     showBookmarksBar.value = APPEARANCE.showBookmarksBar || "never";
     setSegmentedValue(interfaceTheme, APPEARANCE.interfaceTheme || "system");
     setSegmentedValue(websiteColorScheme, APPEARANCE.websiteColorScheme || "system");
@@ -77,8 +78,8 @@ windowDecorations.addEventListener("change", () => {
     });
 });
 
-alwaysShowScrollbars.addEventListener("change", () => {
-    APPEARANCE.alwaysShowScrollbars = alwaysShowScrollbars.checked;
+scrollbarStyle.addEventListener("change", () => {
+    APPEARANCE.alwaysShowScrollbars = segmentedValue(scrollbarStyle) === "classic";
     saveAppearance();
 });
 

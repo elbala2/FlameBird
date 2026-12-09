@@ -209,6 +209,13 @@ public:
     InputMethodState const& input_method_state() const { return m_state.input_method_state; }
     Web::HTML::MuteState page_mute_state() const { return m_state.page_mute_state; }
     void toggle_page_mute_state() { HubConnection::the().async_view_toggle_page_mute_state(view_id()); }
+    // FlameBird: the tab's volume, from 0 to 1. The UI keeps it, as only it changes it.
+    float page_volume() const { return m_page_volume; }
+    void set_page_volume(float volume)
+    {
+        m_page_volume = clamp(volume, 0.0f, 1.0f);
+        HubConnection::the().async_view_set_page_volume(view_id(), m_page_volume);
+    }
     bool tab_indicator_visible(WebView::TabIndicator indicator) const
     {
         switch (indicator) {
@@ -384,6 +391,7 @@ private:
     bool m_external_url_pending { false };
     bool m_scales_frames_to_fit { false };
     Hub::ViewState m_state;
+    float m_page_volume { 1.0f };
     HashMap<u64, NavigationListener> m_navigation_listeners;
     HashMap<u64, NonnullRefPtr<Core::Promise<ByteString>>> m_pending_selected_text;
     HashMap<u64, Function<void(bool)>> m_pending_close_preflights;

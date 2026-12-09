@@ -33,6 +33,7 @@ private:
     virtual void revoke_playback_group(u64 tab_id, Audio::PlaybackGroupId group) override;
     virtual void mute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) override;
     virtual void unmute_playback_group(u64 tab_id, Audio::PlaybackGroupId group) override;
+    virtual void set_playback_group_gain(u64 tab_id, Audio::PlaybackGroupId group, float gain) override;
 };
 
 }

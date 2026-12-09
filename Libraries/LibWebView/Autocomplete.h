@@ -160,10 +160,12 @@ public:
     void cancel_pending_query();
     void record_engagement(OmniboxEngagement);
 
+    // FlameBird: the suggestions in a search engine's answer, for those who ask engines themselves.
+    static ErrorOr<Vector<String>> received_autocomplete_response(Optional<ByteString const&> content_type, StringView response);
+
 private:
     virtual void search_engine_settings_changed() override;
 
-    static ErrorOr<Vector<String>> received_autocomplete_response(Optional<ByteString const&> content_type, StringView response);
     void start_remote_query(AutocompleteQueryID, SearchEngine, String query);
     void stop_remote_query_timers();
     void drop_remote_suggestions_for_other_text();

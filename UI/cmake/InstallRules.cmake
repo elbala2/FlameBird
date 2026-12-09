@@ -393,9 +393,10 @@ if (LINUX)
         file(WRITE "${system_integration_dir}/${file}" "${contents}")
     endforeach()
     file(MAKE_DIRECTORY "${system_integration_dir}/bin")
-    file(CREATE_LINK "${packaged_ladybird}" "${system_integration_dir}/bin/ladybird" SYMBOLIC)
+    # FlameBird: the command is named after the browser, so it can sit beside an installed Ladybird.
+    file(CREATE_LINK "${packaged_ladybird}" "${system_integration_dir}/bin/flamebird" SYMBOLIC)
 
-    install(FILES "${system_integration_dir}/bin/ladybird"
+    install(FILES "${system_integration_dir}/bin/flamebird"
         DESTINATION /usr/bin
         COMPONENT ladybird_SystemIntegration
         EXCLUDE_FROM_ALL

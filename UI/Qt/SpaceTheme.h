@@ -94,7 +94,7 @@ inline QColor tinted_color_at(QColor const& base, Vector<QColor> const& colors, 
 inline QColor contrasting_line_color(QColor const& background)
 {
     auto luminance = (0.2126 * background.redF()) + (0.7152 * background.greenF()) + (0.0722 * background.blueF());
-    return luminance > 0.5 ? QColor(0, 0, 0, 52) : QColor(255, 255, 255, 60);
+    return luminance > 0.5 ? QColor(0, 0, 0, 74) : QColor(255, 255, 255, 84);
 }
 
 }

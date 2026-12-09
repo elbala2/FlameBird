@@ -62,4 +62,11 @@ void ControlConnection::unmute_playback_group(u64 tab_id, Audio::PlaybackGroupId
     Tabs::the().set_playback_group_mute_state(tab_id, group, Audio::PlaybackGroupMuteState::Unmuted);
 }
 
+void ControlConnection::set_playback_group_gain(u64 tab_id, Audio::PlaybackGroupId group, float gain)
+{
+    if (!isfinite(gain))
+        return;
+    Tabs::the().set_playback_group_gain(tab_id, group, gain);
+}
+
 }
