@@ -25,6 +25,7 @@
 #include <UI/Qt/BookmarksBar.h>
 #include <UI/Qt/CommandBar.h>
 #include <UI/Qt/CustomizeSidebar.h>
+#include <UI/Qt/SpaceColorPicker.h>
 #include <UI/Qt/SpaceStore.h>
 #include <UI/Qt/SpaceTheme.h>
 #include <UI/Qt/BrowserWindow.h>
@@ -1629,161 +1630,37 @@ void BrowserWindow::choose_space_colors(String const& space_id)
         return;
 
     auto original_colors = space->colors;
-    Vector<QColor> stops;
+    Vector<QColor> colors;
     for (auto const& hex : original_colors) {
         auto color = SpaceTheme::color_from_hex(qstring_from_ak_string(hex));
         if (color.isValid())
-            stops.append(color);
+            colors.append(color);
     }
 
-    QDialog dialog(this);
-    dialog.setWindowTitle(qformatted("Theme colors — {}", space->name));
-    dialog.setMinimumWidth(360);
-
-    auto* root = new QVBoxLayout(&dialog);
-    root->setSpacing(12);
-
-    auto* presets_label = new QLabel("Presets:", &dialog);
-    root->addWidget(presets_label);
-
-    auto* presets_row = new QHBoxLayout;
-    presets_row->setSpacing(6);
-    struct Preset {
-        char const* name;
-        std::initializer_list<char const*> hexes;
-    };
-    static constexpr Preset presets[] = {
-        { "Ocean", { "#1E66F540", "#17929940" } },
-        { "Sunset", { "#FE640B40", "#D20F3940" } },
-        { "Forest", { "#40A02B40", "#17929938" } },
-        { "Lavender", { "#8839EF40", "#7287FD40" } },
-        { "Ember", { "#D20F3940", "#DF8E1D38" } },
-        { "Rose", { "#EA76CB40", "#DD787840" } },
-        { "Gold", { "#DF8E1D40", "#FE640B33" } },
-        { "Slate", { "#4C4F6940", "#6C6F8538" } },
-    };
-
-    auto* stops_layout = new QHBoxLayout;
-    stops_layout->setSpacing(8);
-
-    auto apply_stops = [&] {
+    // FlameBird: the picker floats by the pointer, which has just chosen it from a menu, and applies each change live.
+    auto* picker = new SpaceColorPicker(this, qstring_from_ak_string(space->name), AK::move(colors));
+    picker->setAttribute(Qt::WA_DeleteOnClose);
+    picker->update_chrome_style(Theme::chrome_palette(*this));
+    picker->on_change = [this, space_id](Vector<QColor> const& colors) {
         Vector<String> hexes;
-        for (auto const& stop : stops)
-            hexes.append(ak_string_from_qstring(SpaceTheme::hex_from_color(stop)));
+        for (auto const& color : colors)
+            hexes.append(ak_string_from_qstring(SpaceTheme::hex_from_color(color)));
         set_space_colors(space_id, AK::move(hexes));
     };
-
-    Function<void()> rebuild_stops;
-    rebuild_stops = [&] {
-        while (auto* item = stops_layout->takeAt(0)) {
-            if (auto* widget = item->widget())
-                widget->deleteLater();
-            delete item;
-        }
-        for (size_t index = 0; index < stops.size(); ++index) {
-            auto* holder = new QWidget(&dialog);
-            auto* holder_layout = new QHBoxLayout(holder);
-            holder_layout->setContentsMargins(0, 0, 0, 0);
-            holder_layout->setSpacing(2);
-
-            auto* pick_button = new QPushButton(SpaceTheme::hex_from_color(stops[index]), holder);
-            QPixmap swatch(16, 16);
-            swatch.fill(Qt::transparent);
-            {
-                QPainter painter(&swatch);
-                painter.setRenderHint(QPainter::Antialiasing);
-                painter.setPen(QPen(palette().color(QPalette::Mid), 1));
-                painter.setBrush(stops[index]);
-                painter.drawRoundedRect(QRectF(0.5, 0.5, 15, 15), 3, 3);
-            }
-            pick_button->setIcon(QIcon(swatch));
-            QObject::connect(pick_button, &QPushButton::clicked, &dialog, [&, index] {
-                auto chosen = QColorDialog::getColor(stops[index], &dialog, "Choose space color", QColorDialog::ShowAlphaChannel);
-                if (!chosen.isValid())
-                    return;
-                stops[index] = chosen;
-                apply_stops();
-                rebuild_stops();
-            });
-            holder_layout->addWidget(pick_button);
-
-            auto* remove_button = new QPushButton("×", holder);
-            remove_button->setFixedWidth(24);
-            remove_button->setToolTip("Remove color");
-            QObject::connect(remove_button, &QPushButton::clicked, &dialog, [&, index] {
-                stops.remove(index);
-                apply_stops();
-                rebuild_stops();
-            });
-            holder_layout->addWidget(remove_button);
-            stops_layout->addWidget(holder);
-        }
-        if (stops.size() < 3) {
-            auto* add_button = new QPushButton("+ Add color", &dialog);
-            QObject::connect(add_button, &QPushButton::clicked, &dialog, [&] {
-                auto initial = stops.is_empty() ? QColor(0x1E, 0x66, 0xF5, 0x40) : stops.last();
-                auto chosen = QColorDialog::getColor(initial, &dialog, "Add space color", QColorDialog::ShowAlphaChannel);
-                if (!chosen.isValid())
-                    return;
-                stops.append(chosen);
-                apply_stops();
-                rebuild_stops();
-            });
-            stops_layout->addWidget(add_button);
-        }
-        stops_layout->addStretch(1);
+    picker->on_cancel = [this, space_id, original_colors = AK::move(original_colors)]() mutable {
+        set_space_colors(space_id, original_colors);
     };
-
-    for (auto const& preset : presets) {
-        auto* button = new QPushButton(&dialog);
-        button->setToolTip(QString::fromUtf8(preset.name));
-        button->setFixedSize(30, 30);
-        QPixmap swatch(22, 22);
-        swatch.fill(Qt::transparent);
-        Vector<QColor> preview_colors;
-        for (auto const* hex : preset.hexes)
-            preview_colors.append(SpaceTheme::color_from_hex(QString::fromUtf8(hex)));
-        {
-            QPainter painter(&swatch);
-            QPainterPath path;
-            path.addRoundedRect(QRectF(0.5, 0.5, 21, 21), 5, 5);
-            SpaceTheme::paint_tint(painter, QRectF(0.5, 0.5, 21, 21), preview_colors, &path);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(QPen(palette().color(QPalette::Mid), 1));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(path);
-        }
-        button->setIcon(QIcon(swatch));
-        button->setIconSize(QSize(22, 22));
-        QObject::connect(button, &QPushButton::clicked, &dialog, [&, preset] {
-            stops.clear();
-            for (auto const* hex : preset.hexes)
-                stops.append(SpaceTheme::color_from_hex(QString::fromUtf8(hex)));
-            apply_stops();
-            rebuild_stops();
-        });
-        presets_row->addWidget(button);
-    }
-    presets_row->addStretch(1);
-    root->addLayout(presets_row);
-
-    auto* stops_label = new QLabel("Gradient colors (up to 3, RGBA):", &dialog);
-    root->addWidget(stops_label);
-    root->addLayout(stops_layout);
-    rebuild_stops();
-
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Reset, &dialog);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons->button(QDialogButtonBox::Reset), &QPushButton::clicked, &dialog, [&] {
-        stops.clear();
-        apply_stops();
-        rebuild_stops();
-    });
-    root->addWidget(buttons);
-
-    if (dialog.exec() != QDialog::Accepted)
-        set_space_colors(space_id, AK::move(original_colors));
+    picker->card().layout()->activate();
+    picker->adjustSize();
+    auto cursor = QCursor::pos();
+    auto available = screen() ? screen()->availableGeometry() : QRect(cursor, picker->size());
+    auto top_left = cursor - QPoint(picker->width() / 2, 12);
+    top_left.setX(clamp(top_left.x(), available.left(), max(available.left(), available.right() - picker->width())));
+    top_left.setY(clamp(top_left.y(), available.top(), max(available.top(), available.bottom() - picker->height())));
+    picker->set_anchor_point(cursor);
+    picker->move(top_left);
+    picker->show();
+    picker->setFocus();
 }
 
 void BrowserWindow::delete_space(String const& space_id)

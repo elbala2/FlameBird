@@ -637,8 +637,11 @@ private:
     QWidget* m_media_center_rows { nullptr };
     // With the tabs along the top, the current space shows as a button before them, with a menu of the others.
     QToolButton* m_space_button { nullptr };
-    QPointer<QWidget> m_space_slide;
+    // One slide per part of the chrome that shows the space: the sidebar (or the strip of tabs), and the toolbar and
+    // bookmarks bar when they are outside it.
+    Vector<QPointer<QWidget>> m_space_slides;
     QWidget* space_change_target() const;
+    Vector<QWidget*> space_change_targets() const;
     void update_space_button();
     SidebarContents m_sidebar_contents;
     // The current space's colors, which tint the sidebar or the strip of tabs.

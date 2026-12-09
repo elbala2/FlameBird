@@ -39,7 +39,12 @@ El estado de cada idea y lo que falta está en [FlameBirdPlan.md](FlameBirdPlan.
 - Selector redondo al pie del lateral: clic para cambiar, rueda o botones laterales del ratón para pasar al siguiente,
   botón derecho para renombrar, cambiar icono o colores, o borrar. Con las pestañas arriba, el espacio es un botón antes
   de ellas.
-- Al cambiar, las pestañas del espacio que se deja siguen vivas (aparcadas) y el lateral se desliza hacia el nuevo.
+- Al cambiar, las pestañas del espacio que se deja siguen vivas (aparcadas). El lateral, la barra de direcciones y la
+  de marcadores se deslizan juntos hacia el nuevo espacio.
+- Colores del espacio: un panel flotante con una rueda de color. Cada punto es un color del degradado (hasta tres): se
+  arrastran para cambiarlos, un clic en la rueda añade uno y un doble clic lo quita. Debajo, la intensidad del tinte,
+  combinaciones predefinidas y «None» para volver a los colores del navegador. Los cambios se ven al momento; Escape
+  los deshace (`SpaceColorPicker`).
 
 ### Barra de comandos
 
@@ -78,6 +83,7 @@ El estado de cada idea y lo que falta está en [FlameBirdPlan.md](FlameBirdPlan.
 - `UI/Qt/BrowserWindow.cpp`: espacios (`switch_to_space`, aparcado de pestañas), sincronización de Essentials
   (`sync_essentials`) y pestañas archivadas en carpetas.
 - `UI/Qt/SpaceStore.*`, `SpaceTheme.h`: los espacios y sus colores, en `Spaces.json`.
+- `UI/Qt/SpaceColorPicker.*`: el selector de colores de un espacio.
 - `UI/Qt/EssentialsStore.*`: la página con la que se fijó cada Essential, en `Essentials.json`.
 - `UI/Qt/CommandBar.*`, `UI/Qt/CustomizeSidebar.*`: barra de comandos y panel de personalizar.
 - `UI/Qt/PictureInPictureWindow.cpp`: `SidebarPictureInPicture`, la imagen en imagen dentro del lateral.

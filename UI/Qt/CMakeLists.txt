@@ -23,6 +23,7 @@ add_library(ladybird_impl STATIC
     EssentialsStore.cpp
     SpaceStore.cpp
     CommandBar.cpp
+    SpaceColorPicker.cpp
     CustomizeSidebar.cpp
     BookmarkPopover.cpp
     Bookmarks.cpp

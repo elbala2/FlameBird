@@ -7601,52 +7601,92 @@ QWidget* TabWidget::space_change_target() const
     return m_tab_bar_row->isVisible() ? m_tab_bar_row : nullptr;
 }
 
+Vector<QWidget*> TabWidget::space_change_targets() const
+{
+    Vector<QWidget*> targets;
+    if (auto* target = space_change_target())
+        targets.append(target);
+    // The toolbar and bookmarks bar show the space's current tab too, so they go with it unless the sidebar holds them.
+    auto add = [&](QWidget* widget) {
+        if (!widget || !widget->isVisible() || widget->width() <= 0 || widget->height() <= 0)
+            return;
+        for (auto* target : targets) {
+            if (target == widget || target->isAncestorOf(widget))
+                return;
+        }
+        targets.append(widget);
+    };
+    add(m_toolbar);
+    add(m_bookmarks_bar);
+    return targets;
+}
+
 void TabWidget::begin_space_change()
 {
-    if (m_space_slide)
-        m_space_slide->deleteLater();
-    m_space_slide = nullptr;
-    auto* target = space_change_target();
-    if (!target || SystemAppearance::prefers_reduced_motion())
+    for (auto& slide : m_space_slides) {
+        if (slide)
+            slide->deleteLater();
+    }
+    m_space_slides.clear();
+    if (SystemAppearance::prefers_reduced_motion())
         return;
-    // The old space stays pictured over the sidebar while its tabs are swapped for the new space's.
-    auto* slide = new SpaceSlide(*target, target->grab());
-    slide->show();
-    slide->raise();
-    m_space_slide = slide;
+    // The old space stays pictured over each part of the chrome while its tabs are swapped for the new space's.
+    for (auto* target : space_change_targets()) {
+        auto* slide = new SpaceSlide(*target, target->grab());
+        slide->show();
+        slide->raise();
+        m_space_slides.append(slide);
+    }
 }
 
 void TabWidget::animate_space_change(int direction)
 {
-    QPointer<SpaceSlide> slide = static_cast<SpaceSlide*>(m_space_slide.data());
-    if (!slide)
+    if (m_space_slides.is_empty())
         return;
+    auto slides = m_space_slides;
 
     // The new space is pictured once its tabs have been laid out.
-    QTimer::singleShot(0, this, [this, slide, direction] {
-        if (!slide || m_space_slide != slide)
-            return;
-        auto* target = slide->parentWidget();
-        if (target != space_change_target()) {
-            slide->deleteLater();
-            return;
+    QTimer::singleShot(0, this, [this, slides = AK::move(slides), direction] {
+        Vector<QPointer<SpaceSlide>> live_slides;
+        for (auto const& pointer : slides) {
+            auto* slide = static_cast<SpaceSlide*>(pointer.data());
+            if (!slide || !m_space_slides.contains_slow(pointer))
+                continue;
+            auto* target = slide->parentWidget();
+            // A part that is gone now, or moved into the sidebar, has nothing to slide to.
+            if (!space_change_targets().contains_slow(target)) {
+                slide->deleteLater();
+                continue;
+            }
+            slide->hide();
+            auto new_contents = target->grab();
+            slide->setGeometry(target->rect());
+            slide->set_new_contents(AK::move(new_contents), direction);
+            slide->show();
+            slide->raise();
+            live_slides.append(slide);
         }
-        slide->hide();
-        auto new_contents = target->grab();
-        slide->setGeometry(target->rect());
-        slide->set_new_contents(AK::move(new_contents), direction);
-        slide->show();
-        slide->raise();
+        if (live_slides.is_empty())
+            return;
 
-        auto* animation = new QVariantAnimation(slide);
+        // All the parts slide together, on one animation.
+        auto* animation = new QVariantAnimation(live_slides.first().data());
         animation->setDuration(380);
         animation->setEasingCurve(Motion::enter_easing());
         animation->setStartValue(0.0);
         animation->setEndValue(1.0);
-        connect(animation, &QVariantAnimation::valueChanged, slide, [slide](QVariant const& value) {
-            slide->set_progress(value.toReal());
+        connect(animation, &QVariantAnimation::valueChanged, animation, [live_slides](QVariant const& value) {
+            for (auto const& slide : live_slides) {
+                if (slide)
+                    slide->set_progress(value.toReal());
+            }
         });
-        connect(animation, &QVariantAnimation::finished, slide, [slide] { slide->deleteLater(); });
+        connect(animation, &QVariantAnimation::finished, animation, [live_slides] {
+            for (auto const& slide : live_slides) {
+                if (slide)
+                    slide->deleteLater();
+            }
+        });
         animation->start();
     });
 }
