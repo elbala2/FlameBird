@@ -81,8 +81,8 @@ done
 "$work_directory/linuxdeploy" --appdir "$appdir" \
     --deploy-deps-only "$appdir/usr/lib" --deploy-deps-only "$appdir/usr/libexec" \
     --executable "$appdir/usr/bin/ladybird" \
-    --desktop-file "$appdir/usr/share/applications/org.ladybird.Ladybird.desktop" \
-    --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/org.ladybird.Ladybird.svg"
+    --desktop-file "$appdir/usr/share/applications/io.github.elbala2.FlameBird.desktop" \
+    --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/io.github.elbala2.FlameBird.svg"
 
 for library in "${icu_data_libraries[@]}"; do
     cp -p "$work_directory/icu-data/$(basename "$library")" "$library"

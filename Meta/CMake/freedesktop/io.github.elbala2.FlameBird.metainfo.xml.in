@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Copyright 2025-present, the Ladybird developers. -->
 <component type="desktop-application">
-  <id>org.ladybird.Ladybird</id>
+  <id>io.github.elbala2.FlameBird</id>
 
-  <name>Ladybird</name>
-  <summary>Truly independent web browser</summary>
+  <name>FlameBird</name>
+  <summary>Web browser with a sidebar, spaces and essentials</summary>
 
-  <developer id="org.ladybird">
-    <name>Ladybird Browser Initiative</name>
+  <developer id="io.github.elbala2">
+    <name>FlameBird</name>
   </developer>
 
   <url type="homepage">https://ladybird.org</url>
@@ -37,7 +37,7 @@
     <mediatype>x-scheme-handler/https</mediatype>
   </provides>
 
-  <launchable type="desktop-id">org.ladybird.Ladybird.desktop</launchable>
+  <launchable type="desktop-id">io.github.elbala2.FlameBird.desktop</launchable>
   <releases>
     <release version="@METAINFO_RELEASE_VERSION@" type="@METAINFO_RELEASE_TYPE@" date="@DATE@">
       <description>
