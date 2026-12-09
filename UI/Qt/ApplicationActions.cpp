@@ -235,7 +235,10 @@ void Application::create_application_actions(PageOptions const& options)
         // The keyboard shortcut never closes a pinned tab: It selects the first unpinned tab instead. Choosing the
         // menu item still closes the tab.
         auto from_keyboard = QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::MetaModifier);
+        // FlameBird: "closing" an essential from the keyboard also takes it back to the page it was pinned with.
         if (tab->is_pinned() && from_keyboard) {
+            if (tab->is_away_from_pinned_url())
+                tab->go_back_to_pinned_url();
             active_window_if_any()->activate_first_unpinned_tab();
             return;
         }
@@ -706,7 +709,7 @@ void Application::create_help_actions()
     update_review_crash_reports_action();
     m_help_menu->addSeparator();
 
-    add_menu_action(*m_help_menu, "About Ladybird"sv, [this]() {
+    add_menu_action(*m_help_menu, "About FlameBird"sv, [this]() {
         activate_or_open_tab_with_url(URL::about_version());
     });
 

@@ -115,6 +115,16 @@ struct TabSettings {
     // With vertical tabs, the open sidebar also holds the navigation buttons, the address field and the toolbar's other
     // buttons, and there is no toolbar row. The sidebar is then always on the left.
     bool everything_in_sidebar { false };
+    // FlameBird: the open sidebar hides until the pointer reaches its edge of the window, and floats over the page.
+    bool autohide_sidebar { false };
+    // FlameBird: the toolbar above the page hides until the pointer reaches the top of the page, or the address field
+    // is focused, and floats over the page.
+    bool autohide_toolbar { false };
+    // FlameBird: what the sidebar shows. The essentials show as a grid of icons, or else as rows like the other tabs.
+    bool show_essentials_as_icons { true };
+    bool show_sidebar_folders { true };
+    bool show_space_switcher { true };
+    bool show_sidebar_new_tab_button { true };
     Optional<u16> vertical_tabs_expanded_width;
     // A tab that was hidden for this many minutes is discarded, unless it does something the user would notice. Zero
     // means that tabs are kept however long they are hidden.

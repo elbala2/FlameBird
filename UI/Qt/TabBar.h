@@ -17,8 +17,10 @@
 #include <AK/TypeCasts.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
+#include <LibGfx/Size.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Settings.h>
+#include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BookmarksBar.h>
 #include <UI/Qt/NotificationBar.h>
 #include <UI/Qt/PlainText.h>
@@ -64,6 +66,9 @@ class LadybirdButton;
 class TabBarButton;
 class TabCaptureIndicator;
 class TabWidget;
+class WebContentView;
+class SidebarFolders;
+class SidebarPipFrame;
 class WindowControlsReveal;
 
 static constexpr int TAB_ICON_SIZE = 16;
@@ -99,6 +104,8 @@ public:
     // While collapsed vertical tabs only peek open on hover, the pinned tabs keep their rows, one tab each, rather than
     // forming the grid, so no tab moves out from under the pointer.
     void set_pinned_tabs_in_rows(bool);
+    // FlameBird: whether the space's folders show under the essentials.
+    void set_shows_sidebar_folders(bool);
     void set_vertical_tabs_position(WebView::VerticalTabsPosition);
     void refresh_tab_layout();
     void did_replace_tab(Tab const& old_tab, Tab& new_tab);
@@ -107,6 +114,10 @@ public:
     void lock_tab_widths();
     void recreate_icons();
     int pinned_tab_count() const;
+
+    // FlameBird: the space's bookmark folders sit between the essentials and the tabs, and look like tabs themselves.
+    SidebarFolders& sidebar_folders() const { return *m_sidebar_folders; }
+    void sidebar_folders_changed();
 
     TabBarButton* tab_close_button(int index) const;
     void set_tab_close_button(int index, TabBarButton*);
@@ -210,6 +221,9 @@ private:
         // The pinned tabs stay in place only while they fit in half the bar's height. Past that, they scroll with the
         // unpinned tabs, so every tab stays within reach.
         bool scrolls { false };
+        // FlameBird: the folders below the essentials, from this far down the region, and this tall.
+        int folders_top { 0 };
+        int folders_height { 0 };
 
         int fixed_height() const { return scrolls ? 0 : height; }
     };
@@ -248,6 +262,7 @@ private:
 
     TabLayout m_tab_layout { TabLayout::Horizontal };
     bool m_pinned_tabs_in_rows { false };
+    bool m_shows_sidebar_folders { true };
     WebView::VerticalTabsPosition m_vertical_tabs_position { WebView::VerticalTabsPosition::Left };
     int m_available_width { 0 };
     // NB: While locked, the unpinned tabs keep the share of the strip that they had (see horizontal_tab_share()).
@@ -309,6 +324,78 @@ private:
     // Where the card a dragged tab is drawn as sits in the tab.
     QPoint m_tab_drag_card_offset;
     QObject* m_strip_drag_cancellation_filter { nullptr };
+
+    int sidebar_folders_height() const;
+    int hidden_tail_count() const;
+    bool has_unpinned_shown_tabs() const { return count() - pinned_tab_count() - hidden_tail_count() > 0; }
+    bool is_hidden_tab(int index) const;
+    void update_sidebar_folders_geometry();
+    SidebarFolders* m_sidebar_folders { nullptr };
+};
+
+// FlameBird: the current space's bookmark folders, in the sidebar between the essentials and the tabs. Folders open and
+// close in place, and their bookmarks are drawn as tabs: plain while their page is open, muted while it is not.
+class SidebarFolders final
+    : public QWidget
+    , public BookmarkStoreObserver {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit SidebarFolders(TabBar&);
+
+    int content_height() const;
+    void set_root_folder(Optional<String> folder_id, Vector<String> space_folder_ids);
+    Optional<String> const& root_folder_id() const { return m_root_folder_id; }
+    void refresh();
+    // The id of the folder whose row is at the point, where a dragged tab would be filed.
+    QString folder_at(QPoint global_position) const;
+    void set_drop_folder(QString const& folder_id);
+
+    virtual void bookmarks_changed() override;
+
+private:
+    struct Row {
+        String id;
+        bool is_folder { false };
+        int depth { 0 };
+        QString title;
+        QIcon icon;
+        Optional<String> parent_folder_id;
+    };
+    void add_rows(Vector<BookmarkItem> const&, int depth, Optional<String> parent_folder_id);
+    int row_at(QPoint) const;
+
+    virtual void paintEvent(QPaintEvent*) override;
+    virtual void mousePressEvent(QMouseEvent*) override;
+    virtual void mouseReleaseEvent(QMouseEvent*) override;
+    virtual void mouseMoveEvent(QMouseEvent*) override;
+    virtual void leaveEvent(QEvent*) override;
+    virtual void contextMenuEvent(QContextMenuEvent*) override;
+
+    // A bookmark or folder dragged within the list goes where it is dropped: into a folder, or between two rows.
+    struct DropSpot {
+        Optional<String> folder_id;
+        size_t index { 0 };
+        // The folder row it would go into, or else where the line between rows is drawn.
+        int into_row { -1 };
+        int line_y { 0 };
+        int line_indent { 0 };
+    };
+    Optional<DropSpot> drop_spot_at(QPoint) const;
+    Optional<size_t> index_in_parent(Row const&) const;
+    bool is_inside(Optional<String> const& folder_id, String const& ancestor_id) const;
+    void finish_drag(bool drop);
+
+    TabBar& m_tab_bar;
+    Vector<Row> m_rows;
+    QPoint m_press_position;
+    int m_dragged_row { -1 };
+    Optional<DropSpot> m_drop_spot;
+    Optional<String> m_root_folder_id;
+    Vector<String> m_space_folder_ids;
+    int m_hovered_row { -1 };
+    int m_pressed_row { -1 };
+    QString m_drop_folder_id;
 };
 
 class TabWidget final : public QWidget {
@@ -345,6 +432,8 @@ public:
 
     WindowToolbar& toolbar() const { return *m_toolbar; }
     BookmarksBar& bookmarks_bar() const { return m_bookmarks_bar->bar(); }
+    // FlameBird: the sidebar shows the same bookmark hierarchy below the tabs.
+    BookmarksBar& sidebar_bookmarks_bar() const { return *m_sidebar_bookmarks_bar; }
     void update_bookmarks_bar_visibility();
 
     int index_of(Tab* widget) const;
@@ -362,6 +451,31 @@ public:
     void show_notification_bar(NotificationBarSlot, QString const& message, Vector<NotificationBar::Button> = {}, Function<void()> on_close = {});
     void hide_notification_bar(NotificationBarSlot);
     void update_cpu_painting_bar();
+    // FlameBird: the row of spaces at the foot of the sidebar.
+    void update_space_switcher();
+    bool sidebar_contains(QPoint global_position) const;
+    // FlameBird: the whole sidebar slides away as another space's comes in. The change begins before the tabs are
+    // swapped, and is animated after.
+    void begin_space_change();
+    void animate_space_change(int direction);
+    // FlameBird: what the sidebar shows, as chosen in its Customize view.
+    struct SidebarContents {
+        bool essentials_as_icons { true };
+        bool folders { true };
+        bool space_switcher { true };
+        bool new_tab_button { true };
+        bool operator==(SidebarContents const&) const = default;
+    };
+    void set_sidebar_contents(SidebarContents);
+    SidebarContents const& sidebar_contents() const { return m_sidebar_contents; }
+
+    // FlameBird: the media center above the spaces, with the video in Picture-in-Picture, what is playing and the
+    // tabs that make sound.
+    bool vertical_tabs_enabled() const { return m_vertical_tabs_enabled; }
+    void set_sidebar_pip_widget(QWidget*, Gfx::IntSize aspect_ratio);
+    void clear_sidebar_pip_widget(QWidget*);
+    void set_sidebar_pip_aspect_ratio(Gfx::IntSize);
+    void update_media_center();
 
     void set_new_tab_action(QAction* action);
     void set_window_controls_visible(bool);
@@ -371,6 +485,15 @@ public:
     void set_everything_in_sidebar(bool);
     void set_vertical_tabs_expanded(bool);
     void set_vertical_tabs_expand_on_hover(bool);
+    // FlameBird: the open sidebar and the toolbar above the page can hide until the pointer reaches their edge of the
+    // window, and then float over the page.
+    void set_autohide(bool sidebar, bool toolbar);
+    bool autohides_sidebar() const;
+    bool autohides_toolbar() const;
+    // Shows the hidden sidebar until the pointer leaves it, as if the pointer had reached its edge.
+    void reveal_autohidden_sidebar();
+    // The address field is about to take focus, so a hidden toolbar or sidebar that holds it shows first.
+    void reveal_autohidden_chrome_for_location_editing();
     Function<void()> on_vertical_tabs_toggle_requested;
     // How strongly the vertical tabs' titles show, which they don't for long once the sidebar starts to collapse.
     qreal vertical_tab_title_opacity() const;
@@ -422,6 +545,7 @@ private:
     bool sidebar_toggle_stays_in_corner() const;
     int sidebar_footer_reserved_height() const;
     bool bookmarks_are_in_sidebar() const;
+    bool shows_all_tabs_button() const;
     void place_all_tabs_and_sidebar_toggle();
     void place_sidebar_toggle_in_corner();
     void place_toolbar_sidebar_buttons();
@@ -468,6 +592,14 @@ private:
     void update_vertical_tabs_hover_expanded();
     void toggle_window_maximized();
     bool start_window_move();
+    void update_autohide();
+    void set_autohidden_sidebar_revealed(bool);
+    void set_autohidden_toolbar_revealed(bool);
+    bool autohidden_chrome_is_in_use(QWidget const& chrome) const;
+    bool toolbar_should_be_visible() const;
+    void update_autohidden_toolbar_overlay();
+    // Whether any of the auto-hidden sidebar is on screen, including while it slides in or out.
+    bool autohidden_sidebar_is_shown() const;
     void accept_tab_drag(QDragMoveEvent*, QWidget* target);
     void accept_tab_drop(QDropEvent*, int index);
 
@@ -495,6 +627,28 @@ private:
     WindowControlsReveal* m_window_controls_reveal { nullptr };
     WindowToolbar* m_toolbar { nullptr };
     BookmarksBarContainer* m_bookmarks_bar { nullptr };
+    BookmarksBar* m_sidebar_bookmarks_bar { nullptr };
+    QToolButton* m_sidebar_bookmarks_add_button { nullptr };
+    QWidget* m_space_switcher { nullptr };
+    QWidget* m_media_center { nullptr };
+    // Holds the Picture-in-Picture view at the video's aspect ratio.
+    SidebarPipFrame* m_sidebar_pip_frame { nullptr };
+    QPointer<QWidget> m_sidebar_pip;
+    QWidget* m_media_center_rows { nullptr };
+    // With the tabs along the top, the current space shows as a button before them, with a menu of the others.
+    QToolButton* m_space_button { nullptr };
+    QPointer<QWidget> m_space_slide;
+    QWidget* space_change_target() const;
+    void update_space_button();
+    SidebarContents m_sidebar_contents;
+    // The current space's colors, which tint the sidebar or the strip of tabs.
+    Vector<QColor> m_space_colors;
+    bool m_is_private_window { false };
+    // Moves between the spaces with the mouse's back and forward buttons over the sidebar.
+    QObject* m_sidebar_mouse_navigation_filter { nullptr };
+    void install_sidebar_mouse_navigation();
+    // The page the floating auto-hidden sidebar lies over, which paints itself so that it shows around the sidebar.
+    QPointer<WebContentView> m_sidebar_floating_view;
     QWidget* m_notification_bar_column { nullptr };
     QBoxLayout* m_notification_bar_column_layout { nullptr };
     Array<NotificationBar*, 2> m_notification_bars {};
@@ -547,6 +701,18 @@ private:
     int m_vertical_tabs_expanded_width { 0 };
     int m_vertical_tabs_resize_start_global_x { 0 };
     int m_vertical_tabs_resize_start_width { 0 };
+
+    bool m_autohide_sidebar { false };
+    bool m_autohide_toolbar { false };
+    bool m_autohidden_sidebar_revealed { false };
+    bool m_autohidden_toolbar_revealed { false };
+    // How many polls in a row the pointer has been away from the revealed chrome.
+    int m_autohidden_sidebar_idle_polls { 0 };
+    int m_autohidden_toolbar_idle_polls { 0 };
+    QTimer* m_autohide_poll_timer { nullptr };
+    // How far the auto-hidden sidebar has slid in, from 0 when hidden to 1 when fully shown.
+    QVariantAnimation* m_autohidden_sidebar_animation { nullptr };
+    qreal m_autohidden_sidebar_progress { 0 };
 };
 
 class TabBarButton final : public QPushButton {

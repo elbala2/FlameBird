@@ -172,11 +172,29 @@ public:
     // BrowserWindow pins and unpins tabs, since it keeps each window's pinned tabs at the start of its strip.
     void set_pinned(bool);
 
+    // FlameBird: a pinned tab is an essential, which remembers the page it was pinned with.
+    Optional<URL::URL> pinned_url() const;
+    void set_pinned_url(Optional<URL::URL> const&);
+    // Whether the essential has wandered off the page it was pinned with.
+    bool is_away_from_pinned_url() const;
+    void go_back_to_pinned_url();
+
+    // FlameBird: a tab filed in a sidebar folder is the open page of one of the folder's bookmarks. It leaves the tab
+    // strip while another tab is selected, and lives on inside its folder.
+    Optional<String> const& folder_entry_id() const { return m_folder_entry_id; }
+    // FlameBird: an essential is the open page of a bookmark in its space's essentials folder. The bookmark keeps the
+    // page it was pinned with, so the essential survives restarts and can be edited like any bookmark.
+    Optional<String> const& essential_id() const { return m_essential_id; }
+    void set_essential_id(Optional<String> id) { m_essential_id = AK::move(id); }
+    void set_folder_entry_id(Optional<String> id) { m_folder_entry_id = AK::move(id); }
+
     bool url_is_hidden() const { return m_location_edit->url_is_hidden(); }
     void set_url_is_hidden(bool url_is_hidden) { m_location_edit->set_url_is_hidden(url_is_hidden); }
 
 public:
     void show_private_session_popover();
+    // FlameBird: the command bar navigates the tab as the address field would.
+    void navigate_from_command_bar(String input, Optional<URL::URL> url, WebView::OmniboxDestinationKind kind) { location_edit_return_pressed(AK::move(input), AK::move(url), kind); }
     void show_bookmark_popover();
     void close_popovers();
 
@@ -277,6 +295,10 @@ private:
     QMenu* m_select_dropdown { nullptr };
 
     QAction* m_pin_tab_action { nullptr };
+    // The page this essential was pinned with, for a tab that the session store doesn't keep, such as a private one.
+    Optional<URL::URL> m_pinned_url;
+    Optional<String> m_folder_entry_id;
+    Optional<String> m_essential_id;
     WebView::TabPerformanceStats m_performance_stats;
     Optional<Compositing::CompositorLayersDescription> m_compositor_layers;
 

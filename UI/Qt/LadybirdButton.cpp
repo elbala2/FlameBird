@@ -32,8 +32,9 @@ static constexpr int TILE_VERTICAL_MARGIN = 4;
 static constexpr qreal TILE_LEADING_PADDING = 7;
 static constexpr qreal TILE_TRAILING_PADDING = 6;
 static constexpr qreal MARK_CHEVRON_GAP = 3;
-static constexpr QSizeF LOGOMARK_SIZE { 20, 16.7 };
-static constexpr qreal LOGOMARK_STROKE_WIDTH = 1.55;
+// NB: The stroke width is on the phoenix's own 128-unit box.
+static constexpr QSizeF LOGOMARK_SIZE { 19, 19 };
+static constexpr qreal LOGOMARK_STROKE_WIDTH = 9;
 static constexpr qreal PRIVATE_GLYPH_SIZE = 20;
 static constexpr qreal CHEVRON_SIZE = 10;
 // How deep the tile's fill is under the pointer, and while pressed or while the menu is open. At rest it has none, only

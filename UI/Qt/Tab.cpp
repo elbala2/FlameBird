@@ -23,6 +23,9 @@
 #include <UI/Qt/BookmarkPopover.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/CommandBar.h>
+#include <UI/Qt/BookmarkStore.h>
+#include <UI/Qt/EssentialsStore.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/JavaScriptDialog.h>
@@ -377,7 +380,15 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
     view().on_url_change = [this](auto const& url) {
         m_location_edit->set_url(url);
+        // Essentials show a small badge as soon as they leave their remembered page.
+        if (m_window)
+            m_window->tab_widget().tab_bar()->update();
     };
+
+    // FlameBird: a click on the address field opens the address box in the middle of the page.
+    m_location_edit->installEventFilter(new PressInterceptor(*m_location_edit, [this] {
+        return m_window && !m_location_edit->hasFocus() && m_window->show_command_bar(*this);
+    }));
 
     m_location_edit->on_navigation = [this](auto input, auto fallback_url, auto destination_kind) {
         location_edit_return_pressed(AK::move(input), AK::move(fallback_url), destination_kind);
@@ -692,7 +703,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_color_picker_dialog = new QColorDialog(QColor(current_color.red(), current_color.green(), current_color.blue()), &view());
 
         auto& dialog = *m_color_picker_dialog;
-        dialog.setWindowTitle("Ladybird");
+        dialog.setWindowTitle("FlameBird");
         dialog.setOption(QColorDialog::ShowAlphaChannel, false);
         QObject::connect(&dialog, &QColorDialog::currentColorChanged, this, [this](QColor const& color) {
             view().color_picker_update(Color(color.red(), color.green(), color.blue()), Web::HTML::ColorPickerUpdateState::Update);
@@ -754,7 +765,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
                                                     : QStringLiteral("HH:mm");
         auto* dialog = new QDialog(&view());
         m_date_picker_dialog = dialog;
-        dialog->setWindowTitle("Ladybird");
+        dialog->setWindowTitle("FlameBird");
         auto* layout = new QVBoxLayout(dialog);
 
         QCalendarWidget* calendar = nullptr;
@@ -965,12 +976,22 @@ void Tab::create_tab_context_menu()
         m_window->duplicate_tab(*this);
     });
 
-    m_pin_tab_action = new QAction("&Pin Tab", this);
+    m_pin_tab_action = new QAction("Add to &Essentials", this);
     QObject::connect(m_pin_tab_action, &QAction::triggered, this, [this]() {
         if (m_is_pinned)
             m_window->unpin_tab(*this);
         else
             m_window->pin_tab(*this);
+    });
+
+    auto* back_to_pinned_page_action = new QAction("&Go Back to Pinned Page", this);
+    QObject::connect(back_to_pinned_page_action, &QAction::triggered, this, [this]() {
+        go_back_to_pinned_url();
+    });
+
+    auto* pin_current_page_action = new QAction("Make &Current Page the Essential's Page", this);
+    QObject::connect(pin_current_page_action, &QAction::triggered, this, [this]() {
+        set_pinned_url(url());
     });
 
     auto* new_tab_action = new QAction(this);
@@ -1039,6 +1060,8 @@ void Tab::create_tab_context_menu()
     m_context_menu->addAction(reload_tab_action);
     m_context_menu->addAction(duplicate_tab_action);
     m_context_menu->addAction(m_pin_tab_action);
+    m_context_menu->addAction(back_to_pinned_page_action);
+    m_context_menu->addAction(pin_current_page_action);
     m_context_menu->addAction(mute_tab_action);
     m_context_menu->addAction(unload_tab_action);
     m_context_menu->addSeparator();
@@ -1051,7 +1074,13 @@ void Tab::create_tab_context_menu()
     m_context_menu->addSeparator();
     m_context_menu->addAction(Application::the().reopen_recently_closed_tab_action());
 
-    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action]() {
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action, back_to_pinned_page_action, pin_current_page_action]() {
+        // An essential that wandered off its page can go back to it, or keep the page it is on as its own.
+        auto away = m_is_pinned && is_away_from_pinned_url();
+        back_to_pinned_page_action->setVisible(away);
+        pin_current_page_action->setVisible(away);
+        back_to_pinned_page_action->setEnabled(is_loaded());
+
         auto is_horizontal = m_window->tab_widget().tab_bar()->tab_layout() == TabLayout::Horizontal;
         new_tab_action->setText(is_horizontal ? "New Tab to the &Right" : "New Tab &Below");
         close_following_tabs_action->setText(is_horizontal ? "Close Tabs to the R&ight" : "Close Tabs B&elow");
@@ -1173,6 +1202,14 @@ void Tab::focus_location_editor(FocusRingTransition focus_ring_transition)
     if (!is_loaded())
         return;
 
+    // FlameBird: the address opens as a box in the middle of the page instead.
+    if (m_window && m_window->show_command_bar(*this))
+        return;
+
+    // FlameBird: a hidden field cannot take focus, so the auto-hidden chrome that holds it shows first.
+    if (m_window)
+        m_window->tab_widget().reveal_autohidden_chrome_for_location_editing();
+
 #if defined(AK_OS_MACOS)
     make_appkit_window_first_responder(*m_location_edit);
 #endif
@@ -1201,10 +1238,61 @@ void Tab::set_window(BrowserWindow& window)
     m_view->set_window_size({ window.width(), window.height() });
 }
 
+Optional<URL::URL> Tab::pinned_url() const
+{
+    if (!m_is_pinned)
+        return {};
+    if (m_essential_id.has_value()) {
+        if (auto item = Application::bookmark_store().find_item_by_id(*m_essential_id); item.has_value() && item->is_bookmark())
+            return item->bookmark().url;
+    }
+    if (auto tab_id = session_tab_id(); tab_id.has_value()) {
+        if (auto url = Application::essentials_store().pinned_url(*tab_id); url.has_value())
+            return url;
+    }
+    return m_pinned_url;
+}
+
+void Tab::set_pinned_url(Optional<URL::URL> const& url)
+{
+    m_pinned_url = url;
+    // The essential's bookmark follows the page it is pinned with.
+    if (m_essential_id.has_value() && url.has_value()) {
+        auto& store = Application::bookmark_store();
+        if (auto item = store.find_item_by_id(*m_essential_id); item.has_value() && item->is_bookmark() && !item->bookmark().url.equals(*url))
+            store.edit_bookmark(*m_essential_id, *url, item->bookmark().title);
+    }
+    auto tab_id = session_tab_id();
+    if (!tab_id.has_value())
+        return;
+    if (url.has_value())
+        Application::essentials_store().set_pinned_url(*tab_id, *url);
+    else
+        Application::essentials_store().forget(*tab_id);
+}
+
+bool Tab::is_away_from_pinned_url() const
+{
+    auto pinned = pinned_url();
+    return pinned.has_value() && !pinned->equals(url(), URL::ExcludeFragment::Yes);
+}
+
+void Tab::go_back_to_pinned_url()
+{
+    auto pinned = pinned_url();
+    if (!pinned.has_value() || !is_loaded())
+        return;
+    navigate(*pinned);
+}
+
 void Tab::set_pinned(bool pinned)
 {
     m_is_pinned = pinned;
-    m_pin_tab_action->setText(pinned ? "Un&pin Tab" : "&Pin Tab");
+    // A tab that comes back pinned from an earlier session, but whose page the store doesn't know, keeps the page it
+    // comes back with.
+    if (pinned && !m_pinned_url.has_value())
+        m_pinned_url = url();
+    m_pin_tab_action->setText(pinned ? "Remove from &Essentials" : "Add to &Essentials");
     if (is_loaded())
         view().set_pinned(pinned);
 }
@@ -1682,7 +1770,7 @@ void Tab::close_popovers()
 static QString explanation_for_page_without_site(URL::URL const& url)
 {
     if (url.scheme() == "about"sv)
-        return QStringLiteral("Ladybird pages have no site settings.");
+        return QStringLiteral("FlameBird pages have no site settings.");
     if (url.scheme() == "file"sv)
         return QStringLiteral("Files on this computer have no site settings.");
     // NB: A page from a website can still have no origin of its own to keep settings for, for example when its
@@ -1831,6 +1919,20 @@ void Tab::find_next()
 void Tab::request_close()
 {
     m_window->cancel_window_close_preflight();
+
+    // Essentials are never removed by their close action. On their original page, closing unloads the page while
+    // keeping the pinned tile; after wandering elsewhere, closing first returns to the remembered page.
+    if (m_is_pinned) {
+        if (is_away_from_pinned_url()) {
+            go_back_to_pinned_url();
+            return;
+        }
+        if (m_window->current_tab() == this)
+            m_window->activate_first_unpinned_tab();
+        if (m_window->current_tab() != this)
+            m_window->discard_tab(*this, true);
+        return;
+    }
 
     // A tab that hasn't loaded has no page to ask, so it closes at once.
     if (!is_loaded()) {

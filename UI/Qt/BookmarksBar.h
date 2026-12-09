@@ -8,6 +8,7 @@
 
 #include <AK/Optional.h>
 #include <AK/String.h>
+#include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibWebView/Forward.h>
 
@@ -43,6 +44,17 @@ public:
     bool is_dragging_bookmark() const { return !m_dragged_item_id.isEmpty(); }
 
     QMenu* overflow_menu() const;
+
+    // FlameBird: the sidebar's bar opens its bookmarks as the folders' own tabs, and marks those that are open.
+    void set_is_sidebar(bool);
+    void refresh_folder_entries();
+    // The id of the folder whose button is at the point, where a dragged tab would be filed.
+    QString tab_drop_folder_at(QPoint global_position) const;
+    void set_tab_drop_folder(QString const& folder_id);
+    // The folder whose contents the sidebar shows as the current space's, or the top of the bookmarks without the other
+    // spaces' folders.
+    void set_root_folder(Optional<String> folder_id, Vector<String> space_folder_ids);
+    Optional<String> const& root_folder_id() const { return m_root_folder_id; }
 
 private:
     virtual bool eventFilter(QObject* object, QEvent* event) override;
@@ -94,6 +106,10 @@ private:
     WebContentView* current_view() const;
 
     bool m_has_been_built { false };
+    bool m_is_sidebar { false };
+    QString m_tab_drop_folder_id;
+    Optional<String> m_root_folder_id;
+    Vector<String> m_space_folder_ids;
     QPointer<QMenu> m_context_menu;
 
     String m_selected_bookmark_menu_item_id;

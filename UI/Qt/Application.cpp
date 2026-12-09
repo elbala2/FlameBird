@@ -37,6 +37,8 @@
 #include <LibWebView/ReportSubmission.h>
 #include <UI/Qt/BackgroundTabLoader.h>
 #include <UI/Qt/BookmarksPage.h>
+#include <UI/Qt/EssentialsStore.h>
+#include <UI/Qt/SpaceStore.h>
 #include <UI/Qt/SystemAppearance.h>
 #if defined(AK_OS_MACOS)
 #    include <AK/AtomicRefCounted.h>
@@ -592,9 +594,9 @@ Hub::UIInfo Application::current_ui_info() const
 {
     QMessageBox dialog;
     dialog.setIcon(QMessageBox::Warning);
-    dialog.setText(QObject::tr("Ladybird is already running, but it is not responding."));
-    dialog.setInformativeText(QObject::tr("To open Ladybird with this profile, the Ladybird that is running must be closed first. What its pages have not saved will be lost."));
-    auto* close_button = dialog.addButton(QObject::tr("Close Ladybird"), QMessageBox::DestructiveRole);
+    dialog.setText(QObject::tr("FlameBird is already running, but it is not responding."));
+    dialog.setInformativeText(QObject::tr("To open FlameBird with this profile, the FlameBird that is running must be closed first. What its pages have not saved will be lost."));
+    auto* close_button = dialog.addButton(QObject::tr("Close FlameBird"), QMessageBox::DestructiveRole);
     dialog.setDefaultButton(dialog.addButton(QMessageBox::Cancel));
     // NB: Nothing else of this launch is on the screen yet, so the question has to be where the user sees it.
     dialog.setWindowFlag(Qt::WindowStaysOnTopHint);
@@ -740,6 +742,8 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     create_session_store(state.data_directory, state.persists_sessions);
     create_history_store(state.data_directory, state.uses_sql_database);
     m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(LexicalPath::join(state.config_directory, "Bookmarks.json"sv).string(), *m_favicon_store));
+    m_essentials_store = make<EssentialsStore>(EssentialsStore::create(LexicalPath::join(state.config_directory, "Essentials.json"sv).string()));
+    m_space_store = make<SpaceStore>(SpaceStore::create(LexicalPath::join(state.config_directory, "Spaces.json"sv).string()));
 
     m_browser_options.disable_sandbox = state.sandbox_is_disabled ? WebView::DisableSandbox::Yes : WebView::DisableSandbox::No;
     WebView::CrashReport::set_sandbox_is_disabled(m_browser_options.disable_sandbox);
@@ -884,7 +888,7 @@ Optional<int> Application::exit_status_if_done() const
         return {};
     if (hub().browser_is_unresponsive()) {
         // FIXME: Offer to end the unresponsive browser, as is done when the Hub is in its own process.
-        warnln("Ladybird is already running with this profile, but it is not responding");
+        warnln("FlameBird is already running with this profile, but it is not responding");
         return WebView::BrowserProcess::unresponsive_browser_exit_status;
     }
     outln("Opening in existing process");
@@ -1128,6 +1132,8 @@ void Application::create_platform_actions()
     create_session_store(WebView::Application::profile().paths().data, hub.persists_sessions());
     create_history_store(WebView::Application::profile().paths().data, WebView::Application::browser_options().disable_sql_database == WebView::DisableSQLDatabase::No);
     m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(LexicalPath::join(WebView::Application::profile().paths().config, "Bookmarks.json"sv).string(), *m_favicon_store));
+    m_essentials_store = make<EssentialsStore>(EssentialsStore::create(LexicalPath::join(WebView::Application::profile().paths().config, "Essentials.json"sv).string()));
+    m_space_store = make<SpaceStore>(SpaceStore::create(LexicalPath::join(WebView::Application::profile().paths().config, "Spaces.json"sv).string()));
 
     if (hub.devtools_enabled())
         m_devtools_port = WebView::Application::browser_options().devtools_port;
@@ -1210,6 +1216,8 @@ void Application::will_create_event_loop(Main::Arguments& arguments)
     // NB: Qt names the application after its executable by default, but accessibility tools and window managers know
     //     it by this name.
     QCoreApplication::setApplicationName(QStringLiteral("Ladybird"));
+    // FlameBird: the name shown in window titles and dialogs. The application name above keeps the profile's paths.
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("FlameBird"));
     auto qt_version = WebView::version_number_from(StringView { qVersion(), strlen(qVersion()) });
     auto ui_toolkit = qt_version.is_empty() ? "Qt"_string : MUST(String::formatted("Qt {}", qt_version));
     WebView::set_ui_toolkit_for_reports(move(ui_toolkit), ak_string_from_qstring(QGuiApplication::platformName()));
@@ -1658,7 +1666,7 @@ void Application::offer_to_restore_unexpectedly_closed_tabs()
     Vector<PageCard::Button> buttons;
     buttons.append({ "Not now", PageCard::ButtonRole::Secondary, {} });
     buttons.append({ "Restore tabs", PageCard::ButtonRole::Primary, AK::move(restore_tabs) });
-    window.show_page_card(BrowserWindow::PageCardSlot::RestoreSession, "Ladybird quit unexpectedly", question, AK::move(buttons));
+    window.show_page_card(BrowserWindow::PageCardSlot::RestoreSession, "FlameBird quit unexpectedly", question, AK::move(buttons));
 }
 
 void Application::open_startup_tabs(BrowserWindow& window, Vector<URL::URL> const& urls)
@@ -2050,7 +2058,7 @@ bool Application::confirm_stop_active_downloads(QWidget* parent)
 
     if (downloader.has_unresumable_downloads()) {
         QMessageBox dialog(parent ? parent : active_window_if_any());
-        dialog.setWindowTitle("Ladybird");
+        dialog.setWindowTitle("FlameBird");
         dialog.setIcon(QMessageBox::Warning);
         dialog.setText("Downloads are still in progress.");
         dialog.setInformativeText("Quitting will cancel downloads that cannot be resumed.");
@@ -2069,6 +2077,16 @@ bool Application::confirm_stop_active_downloads(QWidget* parent)
     return true;
 }
 
+// The window that shows this view in one of its tabs, if any.
+static BrowserWindow* window_for_view(RemoteView const& view)
+{
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (auto* window = as_if<BrowserWindow>(widget); window && window->tab_for_view(view))
+            return window;
+    }
+    return nullptr;
+}
+
 void Application::open_picture_in_picture_window(u64 view_id, u64 owner_view_id, Gfx::IntSize video_size)
 {
     auto* owner_view = RemoteView::find(owner_view_id);
@@ -2079,16 +2097,20 @@ void Application::open_picture_in_picture_window(u64 view_id, u64 owner_view_id,
             hub->async_pip_did_close(view_id, false);
         return;
     }
-    auto window = Ladybird::create_picture_in_picture_window(*owner_view, view_id, video_size);
-    window->on_resize = [view_id](Gfx::IntSize size) {
+    auto* window = window_for_view(*owner_view);
+    auto window_uses_sidebar = window && window->is_popup_window() == BrowserWindow::IsPopupWindow::No && window->tab_widget().vertical_tabs_enabled();
+    auto pip_window = window_uses_sidebar
+        ? Ladybird::create_sidebar_picture_in_picture(*window, *owner_view, view_id, video_size)
+        : Ladybird::create_picture_in_picture_window(*owner_view, view_id, video_size);
+    pip_window->on_resize = [view_id](Gfx::IntSize size) {
         if (auto* hub = HubConnection::the_if_connected())
             hub->async_pip_did_resize(view_id, size);
     };
-    window->on_close = [view_id](auto video_keeps_playing) {
+    pip_window->on_close = [view_id](auto video_keeps_playing) {
         if (auto* hub = HubConnection::the_if_connected())
             hub->async_pip_did_close(view_id, video_keeps_playing == WebView::PictureInPictureWindow::VideoKeepsPlaying::Yes);
     };
-    m_picture_in_picture_windows.set(view_id, move(window));
+    m_picture_in_picture_windows.set(view_id, move(pip_window));
 }
 
 void Application::hide_picture_in_picture_window(u64 view_id)
@@ -2112,16 +2134,6 @@ void Application::close_picture_in_picture_window(u64 view_id)
         hub->async_destroy_view(view_id);
 }
 
-// The window that shows this view in one of its tabs, if any.
-static BrowserWindow* window_for_view(RemoteView const& view)
-{
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        if (auto* window = as_if<BrowserWindow>(widget); window && window->tab_for_view(view))
-            return window;
-    }
-    return nullptr;
-}
-
 OwnPtr<WebView::MediaSessionPlatformBackend> Application::create_media_session_platform_backend()
 {
 #if defined(AK_OS_MACOS)
@@ -2143,6 +2155,15 @@ WebView::MediaSessionPlatformBackend* Application::media_session_platform_backen
     if (!m_media_session_platform_backend)
         m_media_session_platform_backend = create_media_session_platform_backend();
     return m_media_session_platform_backend.ptr();
+}
+
+void Application::set_media_session_state(Optional<Web::MediaSession::MediaSessionState> state)
+{
+    m_media_session_state = move(state);
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (auto* window = qobject_cast<BrowserWindow*>(widget))
+            window->update_media_center();
+    }
 }
 
 OwnPtr<WebView::NotificationBackend> Application::create_notification_backend()
@@ -2391,7 +2412,7 @@ static QMessageBox* create_message_box(QMessageBox::Icon icon, StringView text, 
 {
     auto* dialog = new QMessageBox(parent);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle("Ladybird");
+    dialog->setWindowTitle("FlameBird");
     dialog->setIcon(icon);
     dialog->setTextFormat(Qt::PlainText);
     dialog->setText(qstring_from_ak_string(text));
@@ -2435,9 +2456,9 @@ void Application::show_openssl_mismatch_card(BrowserWindow& window)
 
     Vector<PageCard::Button> buttons;
     buttons.append({ "Dismiss", PageCard::ButtonRole::Primary, {} });
-    auto text = qformatted("Ladybird was built against OpenSSL {}, but your system's curl uses OpenSSL {}. Secure connections work without some of Ladybird's own checks until Ladybird is rebuilt.",
+    auto text = qformatted("FlameBird was built against OpenSSL {}, but your system's curl uses OpenSSL {}. Secure connections work without some of FlameBird's own checks until FlameBird is rebuilt.",
         mismatch.linked_openssl_version, mismatch.curl_openssl_version);
-    window.show_page_card(BrowserWindow::PageCardSlot::RebuildNeeded, "This build of Ladybird is out of date", text, move(buttons));
+    window.show_page_card(BrowserWindow::PageCardSlot::RebuildNeeded, "This build of FlameBird is out of date", text, move(buttons));
 }
 
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
@@ -2447,13 +2468,13 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
 
     switch (kind) {
     case WebView::UpdateCheckResult::Kind::UpToDate:
-        create_message_box(QMessageBox::Information, MUST(String::formatted("Ladybird {} is the newest version.", current_version)), active_window_if_any())->open();
+        create_message_box(QMessageBox::Information, MUST(String::formatted("FlameBird {} is the newest version.", current_version)), active_window_if_any())->open();
         return;
     case WebView::UpdateCheckResult::Kind::DevelopmentBuild:
-        create_message_box(QMessageBox::Information, "Development builds of Ladybird do not check for updates."sv, active_window_if_any())->open();
+        create_message_box(QMessageBox::Information, "Development builds of FlameBird do not check for updates."sv, active_window_if_any())->open();
         return;
     case WebView::UpdateCheckResult::Kind::Failed:
-        display_error_dialog("Ladybird could not check for updates. Check your internet connection, and try again."sv);
+        display_error_dialog("FlameBird could not check for updates. Check your internet connection, and try again."sv);
         return;
     case WebView::UpdateCheckResult::Kind::UpdateAvailable:
         break;
@@ -2484,9 +2505,9 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
                             HubConnection::the().async_skip_update_version(version);
                     } });
 
-    auto text = qformatted("You have Ladybird {}.", current_version);
+    auto text = qformatted("You have FlameBird {}.", current_version);
     if (WebView::install_method_traits(install_method).repository.has_value()) {
-        text = qformatted("You have Ladybird {}. Update it with your system's software updater.", current_version);
+        text = qformatted("You have FlameBird {}. Update it with your system's software updater.", current_version);
         buttons.append({ "Remind me later", PageCard::ButtonRole::Primary, {} });
 #    if defined(LADYBIRD_HAS_SPARKLE)
     } else if (install_method == WebView::InstallMethod::MacOSApp) {
@@ -2509,7 +2530,7 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
                         } });
     }
 
-    window->show_page_card(BrowserWindow::PageCardSlot::Update, qformatted("Ladybird {} is available", *version), text, move(buttons));
+    window->show_page_card(BrowserWindow::PageCardSlot::Update, qformatted("FlameBird {} is available", *version), text, move(buttons));
 }
 #endif
 
@@ -2562,8 +2583,8 @@ void Application::offer_restart_after_update()
     // A temporary profile is gone once Ladybird quits, and its windows and tabs with it. A session that could not be
     // saved, as when its database would not open, is gone as well.
     auto reopens = !m_profile_is_temporary && m_session_store && m_session_store->is_persistent();
-    auto text = reopens ? "Restart Ladybird to use the new version. Your windows and tabs will reopen, except private ones."_string : "Restart Ladybird to use the new version."_string;
-    window->show_page_card(BrowserWindow::PageCardSlot::Update, "Ladybird was updated", qstring_from_ak_string(text), move(buttons));
+    auto text = reopens ? "Restart FlameBird to use the new version. Your windows and tabs will reopen, except private ones."_string : "Restart FlameBird to use the new version."_string;
+    window->show_page_card(BrowserWindow::PageCardSlot::Update, "FlameBird was updated", qstring_from_ak_string(text), move(buttons));
 }
 
 void Application::restart()
@@ -3068,6 +3089,18 @@ void Application::update_cpu_painting_bars() const
 void Application::on_recently_closed_entries_changed() const
 {
     update_reopen_recently_closed_actions();
+}
+
+}
+
+namespace Ladybird {
+
+void Application::spaces_changed()
+{
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (auto* window = as_if<BrowserWindow>(widget))
+            window->spaces_changed();
+    }
 }
 
 }

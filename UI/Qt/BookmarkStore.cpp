@@ -270,7 +270,7 @@ static Vector<BookmarkItem>& find_target_folder(Vector<BookmarkItem>& items, Opt
     return items;
 }
 
-void BookmarkStore::add_bookmark(URL::URL url, Optional<String> title, Optional<String> favicon_hash, Optional<String const&> target_folder_id)
+String BookmarkStore::add_bookmark(URL::URL url, Optional<String> title, Optional<String> favicon_hash, Optional<String const&> target_folder_id)
 {
     if (favicon_hash.has_value())
         cache_favicon(*favicon_hash);
@@ -286,10 +286,12 @@ void BookmarkStore::add_bookmark(URL::URL url, Optional<String> title, Optional<
         },
     };
 
+    auto id = item.id;
     find_target_folder(m_items, target_folder_id).append(move(item));
 
     persist_bookmarks();
     notify_observers();
+    return id;
 }
 
 String BookmarkStore::add_folder(Optional<String> title, Optional<String const&> target_folder_id)

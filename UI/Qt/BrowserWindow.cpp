@@ -19,7 +19,14 @@
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
+#include <AK/ScopeGuard.h>
 #include <UI/Qt/BackgroundTabLoader.h>
+#include <UI/Qt/BookmarkStore.h>
+#include <UI/Qt/BookmarksBar.h>
+#include <UI/Qt/CommandBar.h>
+#include <UI/Qt/CustomizeSidebar.h>
+#include <UI/Qt/SpaceStore.h>
+#include <UI/Qt/SpaceTheme.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
@@ -46,18 +53,26 @@
 #include <QAbstractButton>
 #include <QActionGroup>
 #include <QApplication>
+#include <QClipboard>
+#include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFocusEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPlatformSurfaceEvent>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -490,6 +505,9 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
         update_pointer_lock_toast();
     });
 
+    // FlameBird: the sidebar shows the current space's switcher and bookmarks once the window is set up.
+    QTimer::singleShot(0, this, [this] { spaces_changed(); });
+
     QObject::connect(m_tabs_container, &TabWidget::current_tab_changed, this, [this](int index) {
         auto* tab = m_tabs_container->tab(index);
         if (tab)
@@ -527,6 +545,8 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
     auto* main_layout = new QVBoxLayout(main_widget);
     main_layout->setContentsMargins(0, 0, 0, 0);
     main_layout->setSpacing(0);
+    if (m_is_popup_window == IsPopupWindow::Yes)
+        initialize_popup_bar(*main_layout);
     main_layout->addWidget(m_tabs_container, 1);
 
     m_devtools_banner = new DevToolsBanner(main_widget);
@@ -722,10 +742,18 @@ void BrowserWindow::initialize_window_context_menu()
     add_tab_layout("Down the &Left Side", TabLayoutChoice::DownTheLeftSide);
     add_tab_layout("Down the &Right Side", TabLayoutChoice::DownTheRightSide);
     add_tab_layout("In the &Sidebar", TabLayoutChoice::InTheSidebar);
+    tab_layout_menu->addSeparator();
+    tab_layout_menu->addAction("&Customize Tabs and Sidebar…", this, [this] { show_customize_sidebar(); });
 }
 
 void BrowserWindow::show_window_context_menu(QPoint global_position)
 {
+    // FlameBird: the sidebar has a menu of its own, which also holds the window's.
+    if (m_tabs_container->sidebar_contains(global_position)) {
+        show_sidebar_context_menu(global_position);
+        return;
+    }
+
     m_reopen_closed_tab_action->setEnabled(session().has_closed_units());
     m_always_on_top_action->setChecked(windowFlags().testFlag(Qt::WindowStaysOnTopHint));
     auto current_tab_layout = to_underlying(tab_layout_choice(Application::settings().tab_settings()));
@@ -737,6 +765,14 @@ void BrowserWindow::show_window_context_menu(QPoint global_position)
 
 void BrowserWindow::update_tabs_display()
 {
+    if (m_is_popup_window == IsPopupWindow::Yes) {
+        m_tabs_container->set_vertical_tabs_enabled(false);
+        m_tabs_container->set_tab_bar_visible(false);
+        if (m_customize_sidebar && m_customize_sidebar->isVisible())
+            m_customize_sidebar->close();
+        return;
+    }
+
     auto const& settings = Application::settings().tab_settings();
 
     // Each window's sidebar stays open or collapsed as the user left it there. The setting is the state a new window
@@ -749,15 +785,34 @@ void BrowserWindow::update_tabs_display()
         m_sidebar_expanded = settings.vertical_tabs_expanded;
     }
 
+    // FlameBird: the auto-hidden sidebar is the open one, which floats over the page while it shows.
+    auto autohide_sidebar = settings.autohide_sidebar && settings.vertical_tabs_enabled;
     m_tabs_container->set_vertical_tabs_enabled(settings.vertical_tabs_enabled);
-    m_tabs_container->set_vertical_tabs_expanded(m_sidebar_expanded);
+    m_tabs_container->set_vertical_tabs_expanded(m_sidebar_expanded || autohide_sidebar);
     m_tabs_container->set_vertical_tabs_expand_on_hover(settings.vertical_tabs_expand_on_hover);
     m_tabs_container->set_vertical_tabs_position(position);
     m_tabs_container->set_everything_in_sidebar(settings.everything_in_sidebar);
+    m_tabs_container->set_autohide(autohide_sidebar, settings.autohide_toolbar);
+    m_tabs_container->set_sidebar_contents({ settings.show_essentials_as_icons, settings.show_sidebar_folders, settings.show_space_switcher, settings.show_sidebar_new_tab_button });
+    if (m_customize_sidebar && m_customize_sidebar->isVisible())
+        m_customize_sidebar->refresh();
+}
+
+void BrowserWindow::show_customize_sidebar()
+{
+    if (!m_customize_sidebar)
+        m_customize_sidebar = new CustomizeSidebar(*this);
+    m_customize_sidebar->open();
 }
 
 void BrowserWindow::toggle_sidebar()
 {
+    // FlameBird: the auto-hidden sidebar has nothing to collapse to, so the toggle shows it instead.
+    if (auto const& settings = Application::settings().tab_settings(); settings.autohide_sidebar && settings.vertical_tabs_enabled) {
+        m_tabs_container->reveal_autohidden_sidebar();
+        return;
+    }
+
     m_sidebar_expanded = !m_sidebar_expanded;
     m_tabs_container->set_vertical_tabs_expanded(m_sidebar_expanded);
     Application::the().update_vertical_tabs_action();
@@ -770,6 +825,7 @@ void BrowserWindow::toggle_sidebar()
 void BrowserWindow::rebuild_bookmarks_menu()
 {
     m_tabs_container->bookmarks_bar().rebuild();
+    m_tabs_container->sidebar_bookmarks_bar().rebuild();
 }
 
 void BrowserWindow::on_devtools_enabled()
@@ -794,6 +850,10 @@ void BrowserWindow::open_new_tab()
 {
     // NB: With the focus already in the selected tab's address field, its focus ring moves to the new tab's field as it
     //     is, rather than fading in again.
+    // FlameBird: the address box opens in the middle of the window, and the tab is only opened once there is somewhere
+    //            to go.
+    if (auto* tab = current_tab(); tab && show_command_bar(*tab, true))
+        return;
     auto focus_ring_transition = focus_is_in_location_edit_of(*this) ? Tab::FocusRingTransition::Immediate : Tab::FocusRingTransition::FadeIn;
     auto& tab = new_tab_from_url(Application::settings().new_tab_page_url(), Web::HTML::ActivateTab::Yes, TabLocation::end());
     tab.set_url_is_hidden(true);
@@ -1083,6 +1143,9 @@ void BrowserWindow::initialize_tab(Tab* tab, Optional<SessionStore::ReopenedTab>
     }
 
     QObject::connect(tab, &Tab::title_changed, this, &BrowserWindow::tab_title_changed);
+    QObject::connect(tab, &Tab::url_changed, this, [this] {
+        update_popup_bar();
+    });
     QObject::connect(tab, &Tab::favicon_changed, this, &BrowserWindow::tab_favicon_changed);
     QObject::connect(tab, &Tab::audio_state_changed, this, &BrowserWindow::tab_audio_state_changed);
     QObject::connect(tab, &Tab::capture_in_use_changed, this, [this] {
@@ -1098,6 +1161,7 @@ void BrowserWindow::initialize_tab(Tab* tab, Optional<SessionStore::ReopenedTab>
         QObject::connect(tab, &Tab::loaded, this, [this, tab] { initialize_tab_view(tab); }, Qt::SingleShotConnection);
 
     initialize_tab_buttons(tab);
+    update_popup_bar();
 }
 
 void BrowserWindow::initialize_tab_view(Tab* tab)
@@ -1219,6 +1283,725 @@ void BrowserWindow::move_tab_to_window(int index, BrowserWindow& target_window, 
         close();
 }
 
+// FlameBird: a tab dropped on a sidebar folder becomes a bookmark in that folder, whose open page it stays. It leaves
+// the tab strip while another tab is selected, as Zen's folders keep their tabs.
+void BrowserWindow::file_tab_in_folder(Tab& tab, String const& folder_id)
+{
+    if (tab.is_pinned() || tab_index(&tab) < 0)
+        return;
+
+    auto& store = Application::bookmark_store();
+    auto folder = store.find_item_by_id(folder_id);
+    if (!folder.has_value() || !folder->is_folder())
+        return;
+
+    // A tab that already is a folder's entry moves to its new folder with its bookmark.
+    if (auto const& entry_id = tab.folder_entry_id(); entry_id.has_value() && store.find_item_by_id(*entry_id).has_value()) {
+        store.move_item(*entry_id, folder_id, folder->folder().children.size());
+    } else {
+        auto url = tab.url();
+        auto title = tab.title().isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(tab.title()) };
+        auto favicon_hash = tab.is_loaded() ? tab.view().favicon_hash() : Optional<String> {};
+        auto id = store.add_bookmark(AK::move(url), AK::move(title), AK::move(favicon_hash), folder_id);
+        tab.set_folder_entry_id(id);
+        m_folder_tabs.set(id, &tab);
+    }
+
+    if (&tab == m_current_tab) {
+        // The selection moves on to a neighbouring tab, and the filed tab is parked once it is no longer selected.
+        auto index = tab_index(&tab);
+        if (m_tabs_container->count() == 1)
+            create_new_tab(Web::HTML::ActivateTab::Yes, TabLocation::end());
+        else
+            m_tabs_container->set_current_index(index + 1 < m_tabs_container->count() ? index + 1 : index - 1);
+    } else {
+        park_folder_tab(tab);
+    }
+    folder_entries_changed();
+}
+
+void BrowserWindow::open_folder_entry(String const& bookmark_id)
+{
+    if (auto* tab = folder_entry_tab(bookmark_id)) {
+        if (tab_index(tab) >= 0)
+            m_tabs_container->set_current_tab(tab);
+        else
+            unpark_folder_tab(*tab);
+        tab->view().setFocus();
+        return;
+    }
+
+    auto item = Application::bookmark_store().find_item_by_id(bookmark_id);
+    if (!item.has_value() || !item->is_bookmark())
+        return;
+    auto& tab = new_tab_from_url(item->bookmark().url, Web::HTML::ActivateTab::Yes, TabLocation::end());
+    tab.set_folder_entry_id(bookmark_id);
+    m_folder_tabs.set(bookmark_id, &tab);
+    folder_entries_changed();
+}
+
+void BrowserWindow::close_folder_entry(String const& bookmark_id)
+{
+    auto* tab = folder_entry_tab(bookmark_id);
+    if (!tab)
+        return;
+    m_folder_tabs.remove(bookmark_id);
+    tab->set_folder_entry_id({});
+    if (auto index = tab_index(tab); index >= 0) {
+        // The window stays open with a new tab, rather than closing with its last one.
+        if (m_tabs_container->count() == 1)
+            create_new_tab(Web::HTML::ActivateTab::Yes, TabLocation::end());
+        definitely_close_tab(tab_index(tab));
+    } else {
+        tab->deleteLater();
+    }
+    folder_entries_changed();
+}
+
+Tab* BrowserWindow::folder_entry_tab(StringView bookmark_id) const
+{
+    for (auto const& [id, tab] : m_folder_tabs) {
+        if (id == bookmark_id)
+            return tab.data();
+    }
+    return nullptr;
+}
+
+void BrowserWindow::prune_folder_entries()
+{
+    auto& store = Application::bookmark_store();
+    Vector<String> gone;
+    for (auto const& [id, tab] : m_folder_tabs) {
+        if (!tab || !store.find_item_by_id(id).has_value())
+            gone.append(id);
+    }
+    for (auto const& id : gone) {
+        auto tab = m_folder_tabs.take(id).value_or(nullptr);
+        if (!tab)
+            continue;
+        tab->set_folder_entry_id({});
+        if (tab_index(tab) < 0) {
+            unpark_folder_tab(*tab);
+        }
+    }
+}
+
+bool BrowserWindow::park_tab(Tab& tab)
+{
+    auto index = tab_index(&tab);
+    if (index < 0 || &tab == m_current_tab || m_tabs_container->count() <= 1)
+        return false;
+
+    if (!m_parked_folder_tabs) {
+        m_parked_folder_tabs = new QWidget(this);
+        m_parked_folder_tabs->setObjectName("FlameBirdParkedTabs");
+        m_parked_folder_tabs->hide();
+    }
+
+    // NB: An essential's page is kept by its session row, which the tab gives up while it is parked.
+    if (tab.is_pinned())
+        tab.set_pinned_url(tab.pinned_url());
+
+    if (tab.is_loaded())
+        tab.view().prepare_for_window_move();
+    uninitialize_tab(&tab);
+    // NB: The session store forgets the tab while it is out of the strip; its folder or space remembers its page.
+    if (auto session_tab_id = tab.session_tab_id(); session_tab_id.has_value()) {
+        session().tab_detached(*session_tab_id);
+        tab.clear_session_tab_id();
+    }
+    m_tabs_container->take_tab(index);
+    tab.setParent(m_parked_folder_tabs);
+    tab.hide();
+    sync_session_tab_order();
+    return true;
+}
+
+void BrowserWindow::restore_parked_tab(Tab& tab)
+{
+    if (tab_index(&tab) >= 0)
+        return;
+    auto pinned_url = tab.is_pinned() ? tab.pinned_url() : Optional<URL::URL> {};
+    adopt_tab(tab, m_tabs_container->count());
+    tab.show();
+    if (pinned_url.has_value())
+        tab.set_pinned_url(pinned_url);
+}
+
+void BrowserWindow::park_folder_tab(Tab& tab)
+{
+    if (park_tab(tab))
+        folder_entries_changed();
+}
+
+void BrowserWindow::unpark_folder_tab(Tab& tab)
+{
+    restore_parked_tab(tab);
+    folder_entries_changed();
+}
+
+String BrowserWindow::current_space_id() const
+{
+    auto& store = Application::space_store();
+    if (!m_current_space_id.is_empty() && store.find(m_current_space_id).has_value())
+        return m_current_space_id;
+    return store.current_space_id();
+}
+
+static Vector<SavedSpaceTab> saved_space_tabs(Vector<QPointer<Tab>> const& tabs)
+{
+    Vector<SavedSpaceTab> saved;
+    for (auto const& tab : tabs) {
+        if (!tab)
+            continue;
+        saved.append({
+            .url = tab->url(),
+            .title = tab->title().isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(tab->title()) },
+            .pinned = tab->is_pinned(),
+            .pinned_url = tab->is_pinned() ? tab->pinned_url() : Optional<URL::URL> {},
+        });
+    }
+    return saved;
+}
+
+void BrowserWindow::switch_to_space(String const& space_id)
+{
+    auto& store = Application::space_store();
+    auto target = store.find(space_id);
+    auto leaving = current_space_id();
+    if (!target.has_value() || leaving == space_id)
+        return;
+    // NB: The target's saved tabs are copied, as the store changes below.
+    auto target_saved_tabs = target->tabs;
+    m_tabs_container->begin_space_change();
+    auto direction = static_cast<int>(store.index_of(space_id).value_or(0)) - static_cast<int>(store.index_of(leaving).value_or(0));
+
+    Vector<QPointer<Tab>> leaving_tabs;
+    Vector<QPointer<Tab>> leaving_folder_tabs;
+    for (int index = 0; index < m_tabs_container->count(); ++index) {
+        auto* tab = m_tabs_container->tab(index);
+        if (tab->folder_entry_id().has_value())
+            leaving_folder_tabs.append(tab);
+        else
+            leaving_tabs.append(tab);
+    }
+    if (is_private() == WebView::IsPrivate::No)
+        store.set_saved_tabs(leaving, saved_space_tabs(leaving_tabs));
+
+    m_current_space_id = space_id;
+    if (is_private() == WebView::IsPrivate::No)
+        store.set_current_space_id(space_id);
+
+    // The target's tabs come in before the others leave, so the strip is never empty.
+    Tab* tab_to_select = nullptr;
+    auto choose = [&](Tab& tab) {
+        if (!tab_to_select || (tab_to_select->is_pinned() && !tab.is_pinned()))
+            tab_to_select = &tab;
+    };
+    auto parked = m_space_parked_tabs.take(space_id).value_or({});
+    for (auto& tab : parked) {
+        if (!tab)
+            continue;
+        restore_parked_tab(*tab);
+        choose(*tab);
+    }
+    if (!tab_to_select) {
+        auto has_essentials_folder = target->essentials_folder_id.has_value();
+        for (auto const& saved : target_saved_tabs) {
+            // The essentials come back from their folder, below.
+            if (saved.pinned && has_essentials_folder)
+                continue;
+            auto& tab = create_deferred_tab(saved.url, TabLocation::end());
+            if (saved.pinned) {
+                pin_tab(tab);
+                if (saved.pinned_url.has_value())
+                    tab.set_pinned_url(saved.pinned_url);
+            }
+            choose(tab);
+        }
+    }
+    if (!tab_to_select)
+        tab_to_select = &create_new_tab(Web::HTML::ActivateTab::Yes, TabLocation::end());
+    m_tabs_container->set_current_tab(tab_to_select);
+
+    // NB: The essentials of the space being left go with its other tabs, and those of the target come in.
+    m_essentials_are_ready = true;
+
+    Vector<QPointer<Tab>> parked_now;
+    for (auto& tab : leaving_tabs) {
+        if (tab && park_tab(*tab))
+            parked_now.append(tab);
+    }
+    m_space_parked_tabs.set(leaving, AK::move(parked_now));
+    for (auto& tab : leaving_folder_tabs) {
+        if (tab)
+            park_tab(*tab);
+    }
+
+    spaces_changed();
+    m_tabs_container->animate_space_change(direction);
+}
+
+void BrowserWindow::switch_to_adjacent_space(int direction)
+{
+    auto const& spaces = Application::space_store().spaces();
+    if (spaces.size() < 2)
+        return;
+    auto index = Application::space_store().index_of(current_space_id()).value_or(0);
+    auto next = (static_cast<int>(index) + direction + static_cast<int>(spaces.size())) % static_cast<int>(spaces.size());
+    switch_to_space(spaces[next].id);
+}
+
+static String space_icon_for(QString const& name)
+{
+    auto trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return "?"_string;
+    // NB: The first character can be an emoji, which takes two UTF-16 units.
+    auto first = trimmed.at(0).isHighSurrogate() && trimmed.size() > 1 ? trimmed.left(2) : trimmed.left(1).toUpper();
+    return ak_string_from_qstring(first);
+}
+
+void BrowserWindow::create_space()
+{
+    bool accepted = false;
+    auto name = QInputDialog::getText(this, "New space", "Space name (start it with an emoji to use it as its icon):", QLineEdit::Normal, {}, &accepted).trimmed();
+    if (!accepted || name.isEmpty())
+        return;
+
+    auto ak_name = ak_string_from_qstring(name);
+    auto folder_id = Application::bookmark_store().add_folder(ak_name);
+    auto id = Application::space_store().add_space(ak_name, space_icon_for(name), folder_id);
+    Application::the().spaces_changed();
+    switch_to_space(id);
+}
+
+void BrowserWindow::rename_space(String const& space_id)
+{
+    auto space = Application::space_store().find(space_id);
+    if (!space.has_value())
+        return;
+    bool accepted = false;
+    auto name = QInputDialog::getText(this, "Rename space", "Space name:", QLineEdit::Normal, qstring_from_ak_string(space->name), &accepted).trimmed();
+    if (!accepted || name.isEmpty())
+        return;
+    auto folder_id = space->folder_id;
+    auto icon = space->icon.is_empty() ? space_icon_for(name) : space->icon;
+    Application::space_store().rename_space(space_id, ak_string_from_qstring(name), AK::move(icon));
+    if (folder_id.has_value() && Application::bookmark_store().find_item_by_id(*folder_id).has_value())
+        Application::bookmark_store().edit_folder(*folder_id, ak_string_from_qstring(name));
+    Application::the().spaces_changed();
+}
+
+void BrowserWindow::set_space_icon(String const& space_id, String icon)
+{
+    auto space = Application::space_store().find(space_id);
+    if (!space.has_value())
+        return;
+    auto name = space->name;
+    Application::space_store().rename_space(space_id, AK::move(name), AK::move(icon));
+    Application::the().spaces_changed();
+}
+
+void BrowserWindow::choose_space_icon(String const& space_id)
+{
+    auto space = Application::space_store().find(space_id);
+    if (!space.has_value())
+        return;
+    bool accepted = false;
+    auto icon = QInputDialog::getText(this, "Space icon", "An emoji, or a letter or two:", QLineEdit::Normal, qstring_from_ak_string(space->icon), &accepted).trimmed();
+    if (!accepted || icon.isEmpty())
+        return;
+    // NB: A couple of characters fit on the space's button, which is enough for an emoji made of several.
+    set_space_icon(space_id, ak_string_from_qstring(icon.left(4)));
+}
+
+void BrowserWindow::set_space_colors(String const& space_id, Vector<String> colors)
+{
+    Application::space_store().set_colors(space_id, AK::move(colors));
+    Application::the().spaces_changed();
+}
+
+void BrowserWindow::choose_space_colors(String const& space_id)
+{
+    auto space = Application::space_store().find(space_id);
+    if (!space.has_value())
+        return;
+
+    auto original_colors = space->colors;
+    Vector<QColor> stops;
+    for (auto const& hex : original_colors) {
+        auto color = SpaceTheme::color_from_hex(qstring_from_ak_string(hex));
+        if (color.isValid())
+            stops.append(color);
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(qformatted("Theme colors — {}", space->name));
+    dialog.setMinimumWidth(360);
+
+    auto* root = new QVBoxLayout(&dialog);
+    root->setSpacing(12);
+
+    auto* presets_label = new QLabel("Presets:", &dialog);
+    root->addWidget(presets_label);
+
+    auto* presets_row = new QHBoxLayout;
+    presets_row->setSpacing(6);
+    struct Preset {
+        char const* name;
+        std::initializer_list<char const*> hexes;
+    };
+    static constexpr Preset presets[] = {
+        { "Ocean", { "#1E66F540", "#17929940" } },
+        { "Sunset", { "#FE640B40", "#D20F3940" } },
+        { "Forest", { "#40A02B40", "#17929938" } },
+        { "Lavender", { "#8839EF40", "#7287FD40" } },
+        { "Ember", { "#D20F3940", "#DF8E1D38" } },
+        { "Rose", { "#EA76CB40", "#DD787840" } },
+        { "Gold", { "#DF8E1D40", "#FE640B33" } },
+        { "Slate", { "#4C4F6940", "#6C6F8538" } },
+    };
+
+    auto* stops_layout = new QHBoxLayout;
+    stops_layout->setSpacing(8);
+
+    auto apply_stops = [&] {
+        Vector<String> hexes;
+        for (auto const& stop : stops)
+            hexes.append(ak_string_from_qstring(SpaceTheme::hex_from_color(stop)));
+        set_space_colors(space_id, AK::move(hexes));
+    };
+
+    Function<void()> rebuild_stops;
+    rebuild_stops = [&] {
+        while (auto* item = stops_layout->takeAt(0)) {
+            if (auto* widget = item->widget())
+                widget->deleteLater();
+            delete item;
+        }
+        for (size_t index = 0; index < stops.size(); ++index) {
+            auto* holder = new QWidget(&dialog);
+            auto* holder_layout = new QHBoxLayout(holder);
+            holder_layout->setContentsMargins(0, 0, 0, 0);
+            holder_layout->setSpacing(2);
+
+            auto* pick_button = new QPushButton(SpaceTheme::hex_from_color(stops[index]), holder);
+            QPixmap swatch(16, 16);
+            swatch.fill(Qt::transparent);
+            {
+                QPainter painter(&swatch);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(QPen(palette().color(QPalette::Mid), 1));
+                painter.setBrush(stops[index]);
+                painter.drawRoundedRect(QRectF(0.5, 0.5, 15, 15), 3, 3);
+            }
+            pick_button->setIcon(QIcon(swatch));
+            QObject::connect(pick_button, &QPushButton::clicked, &dialog, [&, index] {
+                auto chosen = QColorDialog::getColor(stops[index], &dialog, "Choose space color", QColorDialog::ShowAlphaChannel);
+                if (!chosen.isValid())
+                    return;
+                stops[index] = chosen;
+                apply_stops();
+                rebuild_stops();
+            });
+            holder_layout->addWidget(pick_button);
+
+            auto* remove_button = new QPushButton("×", holder);
+            remove_button->setFixedWidth(24);
+            remove_button->setToolTip("Remove color");
+            QObject::connect(remove_button, &QPushButton::clicked, &dialog, [&, index] {
+                stops.remove(index);
+                apply_stops();
+                rebuild_stops();
+            });
+            holder_layout->addWidget(remove_button);
+            stops_layout->addWidget(holder);
+        }
+        if (stops.size() < 3) {
+            auto* add_button = new QPushButton("+ Add color", &dialog);
+            QObject::connect(add_button, &QPushButton::clicked, &dialog, [&] {
+                auto initial = stops.is_empty() ? QColor(0x1E, 0x66, 0xF5, 0x40) : stops.last();
+                auto chosen = QColorDialog::getColor(initial, &dialog, "Add space color", QColorDialog::ShowAlphaChannel);
+                if (!chosen.isValid())
+                    return;
+                stops.append(chosen);
+                apply_stops();
+                rebuild_stops();
+            });
+            stops_layout->addWidget(add_button);
+        }
+        stops_layout->addStretch(1);
+    };
+
+    for (auto const& preset : presets) {
+        auto* button = new QPushButton(&dialog);
+        button->setToolTip(QString::fromUtf8(preset.name));
+        button->setFixedSize(30, 30);
+        QPixmap swatch(22, 22);
+        swatch.fill(Qt::transparent);
+        Vector<QColor> preview_colors;
+        for (auto const* hex : preset.hexes)
+            preview_colors.append(SpaceTheme::color_from_hex(QString::fromUtf8(hex)));
+        {
+            QPainter painter(&swatch);
+            QPainterPath path;
+            path.addRoundedRect(QRectF(0.5, 0.5, 21, 21), 5, 5);
+            SpaceTheme::paint_tint(painter, QRectF(0.5, 0.5, 21, 21), preview_colors, &path);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(palette().color(QPalette::Mid), 1));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(path);
+        }
+        button->setIcon(QIcon(swatch));
+        button->setIconSize(QSize(22, 22));
+        QObject::connect(button, &QPushButton::clicked, &dialog, [&, preset] {
+            stops.clear();
+            for (auto const* hex : preset.hexes)
+                stops.append(SpaceTheme::color_from_hex(QString::fromUtf8(hex)));
+            apply_stops();
+            rebuild_stops();
+        });
+        presets_row->addWidget(button);
+    }
+    presets_row->addStretch(1);
+    root->addLayout(presets_row);
+
+    auto* stops_label = new QLabel("Gradient colors (up to 3, RGBA):", &dialog);
+    root->addWidget(stops_label);
+    root->addLayout(stops_layout);
+    rebuild_stops();
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Reset, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(buttons->button(QDialogButtonBox::Reset), &QPushButton::clicked, &dialog, [&] {
+        stops.clear();
+        apply_stops();
+        rebuild_stops();
+    });
+    root->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted)
+        set_space_colors(space_id, AK::move(original_colors));
+}
+
+void BrowserWindow::delete_space(String const& space_id)
+{
+    auto& store = Application::space_store();
+    auto space = store.find(space_id);
+    if (!space.has_value() || store.spaces().size() <= 1)
+        return;
+
+    auto answer = QMessageBox::question(this, "Delete space",
+        qformatted("Delete the space \"{}\" and close its tabs? Its bookmark folder is kept.", space->name));
+    if (answer != QMessageBox::Yes)
+        return;
+
+    if (current_space_id() == space_id)
+        switch_to_adjacent_space(1);
+
+    for (auto& tab : m_space_parked_tabs.take(space_id).value_or({})) {
+        if (tab)
+            tab->deleteLater();
+    }
+    store.remove_space(space_id);
+    Application::the().spaces_changed();
+}
+
+Optional<String> BrowserWindow::essentials_folder_id()
+{
+    auto& space_store = Application::space_store();
+    auto& bookmark_store = Application::bookmark_store();
+    auto space = space_store.find(current_space_id());
+    if (!space.has_value())
+        return {};
+    if (space->essentials_folder_id.has_value()) {
+        if (auto folder = bookmark_store.find_item_by_id(*space->essentials_folder_id); folder.has_value() && folder->is_folder())
+            return space->essentials_folder_id;
+    }
+
+    // The first space keeps its essentials in a folder at the top of the bookmarks, and the others in their own folder.
+    auto space_id = space->id;
+    Optional<String> parent_id;
+    if (space->folder_id.has_value() && bookmark_store.find_item_by_id(*space->folder_id).has_value())
+        parent_id = space->folder_id;
+    auto was_syncing = m_is_syncing_essentials;
+    m_is_syncing_essentials = true;
+    auto folder_id = bookmark_store.add_folder("Essentials"_string, parent_id.has_value() ? Optional<String const&> { *parent_id } : Optional<String const&> {});
+    m_is_syncing_essentials = was_syncing;
+    space_store.set_essentials_folder_id(space_id, folder_id);
+    Application::the().spaces_changed();
+    return folder_id;
+}
+
+void BrowserWindow::sync_essentials()
+{
+    if (m_is_syncing_essentials || !m_essentials_are_ready || is_private() == WebView::IsPrivate::Yes || m_is_popup_window == IsPopupWindow::Yes)
+        return;
+    m_is_syncing_essentials = true;
+    ScopeGuard done = [this] { m_is_syncing_essentials = false; };
+
+    auto folder_id = essentials_folder_id();
+    if (!folder_id.has_value())
+        return;
+    auto& store = Application::bookmark_store();
+    auto folder = store.find_item_by_id(*folder_id);
+    if (!folder.has_value() || !folder->is_folder())
+        return;
+
+    struct Essential {
+        String id;
+        URL::URL url;
+        Optional<String> title;
+    };
+    Vector<Essential> essentials;
+    for (auto const& child : folder->folder().children) {
+        if (child.is_bookmark())
+            essentials.append({ child.id, child.bookmark().url, child.bookmark().title });
+    }
+    auto find_essential = [&](StringView id) {
+        return essentials.find_if([&](auto const& essential) { return essential.id == id; }) != essentials.end();
+    };
+
+    Vector<QPointer<Tab>> pinned_tabs;
+    for (int index = 0; index < m_tabs_container->count(); ++index) {
+        if (auto* tab = m_tabs_container->tab(index); tab && tab->is_pinned())
+            pinned_tabs.append(tab);
+    }
+
+    // A pinned tab whose bookmark was removed is no longer an essential.
+    HashTable<String> linked;
+    for (auto& tab : pinned_tabs) {
+        if (!tab || !tab->essential_id().has_value())
+            continue;
+        if (find_essential(*tab->essential_id())) {
+            linked.set(*tab->essential_id());
+            continue;
+        }
+        tab->set_essential_id({});
+        unpin_tab(*tab);
+    }
+
+    // A pinned tab without a bookmark, as one restored from an earlier session, takes the bookmark of its page, or a
+    // new one. One whose page is already another essential's is a duplicate, and closes.
+    Vector<QPointer<Tab>> duplicates;
+    for (auto& tab : pinned_tabs) {
+        if (!tab || !tab->is_pinned() || tab->essential_id().has_value())
+            continue;
+        auto page = tab->pinned_url().value_or(tab->url());
+        auto match = essentials.find_if([&](auto const& essential) { return essential.url.equals(page, URL::ExcludeFragment::Yes); });
+        if (match != essentials.end() && !linked.contains(match->id)) {
+            tab->set_essential_id(match->id);
+            linked.set(match->id);
+            continue;
+        }
+        if (match != essentials.end()) {
+            duplicates.append(tab);
+            continue;
+        }
+        auto title = tab->title().isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(tab->title()) };
+        auto id = store.add_bookmark(page, AK::move(title), {}, *folder_id);
+        tab->set_essential_id(id);
+        linked.set(id);
+    }
+    for (auto& tab : duplicates) {
+        if (tab && m_tabs_container->count() > 1) {
+            if (auto index = tab_index(tab); index >= 0)
+                close_tab_without_keeping_it(index);
+        }
+    }
+
+    // A bookmark that was added to the folder, or whose tab is gone, gets a pinned tab, which loads once selected.
+    for (auto const& essential : essentials) {
+        if (linked.contains(essential.id))
+            continue;
+        auto& tab = create_deferred_tab(essential.url, TabLocation::end());
+        tab.set_essential_id(essential.id);
+        pin_tab(tab);
+    }
+    m_tabs_container->tab_bar()->update();
+}
+
+void BrowserWindow::spaces_changed()
+{
+    auto& store = Application::space_store();
+    auto space = store.find(current_space_id());
+    auto folder_id = space.has_value() ? space->folder_id : Optional<String> {};
+    if (folder_id.has_value() && !Application::bookmark_store().find_item_by_id(*folder_id).has_value())
+        folder_id = {};
+    m_tabs_container->sidebar_bookmarks_bar().set_root_folder(folder_id, store.space_folder_ids());
+    m_tabs_container->bookmarks_bar().set_root_folder(folder_id, store.space_folder_ids());
+    m_tabs_container->tab_bar()->sidebar_folders().set_root_folder(folder_id, store.space_folder_ids());
+    m_tabs_container->update_space_switcher();
+
+    // NB: This first runs once the window's restored tabs are in, which the essentials are matched to.
+    m_essentials_are_ready = true;
+    sync_essentials();
+}
+
+void BrowserWindow::folder_entries_changed()
+{
+    m_tabs_container->sidebar_bookmarks_bar().refresh_folder_entries();
+    m_tabs_container->tab_bar()->sidebar_folders().update();
+}
+
+bool BrowserWindow::show_command_bar(Tab& tab, bool opens_new_tab)
+{
+    if (m_is_popup_window == IsPopupWindow::Yes || tab_index(&tab) < 0 || !tab.is_loaded())
+        return false;
+    if (!m_command_bar)
+        m_command_bar = new CommandBar(*this, *m_tabs_container);
+    m_command_bar->open(tab, opens_new_tab ? CommandBar::OpensNewTab::Yes : CommandBar::OpensNewTab::No);
+    return true;
+}
+
+void BrowserWindow::show_sidebar_context_menu(QPoint global_position)
+{
+    auto& store = Application::space_store();
+    auto current_space = current_space_id();
+
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->addAction("New Tab", this, [this] { open_new_tab(); });
+    menu->addAction("New Folder…", this, [this] {
+        bool accepted = false;
+        auto title = QInputDialog::getText(this, "New folder", "Folder name:", QLineEdit::Normal, {}, &accepted).trimmed();
+        if (!accepted || title.isEmpty())
+            return;
+        auto const& root_folder_id = m_tabs_container->tab_bar()->sidebar_folders().root_folder_id();
+        Application::bookmark_store().add_folder(ak_string_from_qstring(title), root_folder_id.has_value() ? Optional<String const&> { *root_folder_id } : Optional<String const&> {});
+    });
+    menu->addSeparator();
+
+    if (is_private() == WebView::IsPrivate::No) {
+        auto* spaces_menu = menu->addMenu("Spaces");
+        for (auto const& space : store.spaces()) {
+            auto label = space.icon.is_empty() ? qstring_from_ak_string(space.name) : qformatted("{}  {}", space.icon, space.name);
+            auto* action = spaces_menu->addAction(label, this, [this, id = space.id] { switch_to_space(id); });
+            action->setCheckable(true);
+            action->setChecked(space.id == current_space);
+        }
+        menu->addAction("New Space…", this, [this] { create_space(); });
+        menu->addAction("Rename Space…", this, [this, current_space] { rename_space(current_space); });
+        menu->addAction("Theme Colors…", this, [this, current_space] { choose_space_colors(current_space); });
+        auto* delete_action = menu->addAction("Delete Space…", this, [this, current_space] { delete_space(current_space); });
+        delete_action->setEnabled(store.spaces().size() > 1);
+        menu->addSeparator();
+    }
+
+    m_reopen_closed_tab_action->setEnabled(session().has_closed_units());
+    m_always_on_top_action->setChecked(windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+    auto current_tab_layout = to_underlying(tab_layout_choice(Application::settings().tab_settings()));
+    for (auto* action : m_tab_layout_actions->actions())
+        action->setChecked(action->data().toInt() == current_tab_layout);
+    menu->addAction("Customize Sidebar…", this, [this] { show_customize_sidebar(); });
+    menu->addSeparator();
+    menu->addActions(m_window_context_menu->actions());
+
+    menu->popup(global_position);
+}
+
 BrowserWindow& BrowserWindow::detach_tab_to_new_window(int index, QPoint global_position, DetachedWindowFollowsPointer follows_pointer)
 {
     VERIFY(index >= 0 && index < m_tabs_container->count());
@@ -1277,6 +2060,14 @@ void BrowserWindow::set_current_tab(Tab* tab)
         m_current_tab->view().set_current_tab_of_window(false);
     }
 
+    // A tab filed in a sidebar folder goes back into its folder once another tab is selected.
+    if (auto* previous = m_current_tab; previous && previous != tab && previous->folder_entry_id().has_value()) {
+        QTimer::singleShot(0, this, [this, previous = QPointer<Tab> { previous }] {
+            if (previous && previous != m_current_tab && previous->folder_entry_id().has_value())
+                park_folder_tab(*previous);
+        });
+    }
+
     m_current_tab = tab;
     m_background_tabs_from_current_tab.clear();
 
@@ -1292,6 +2083,9 @@ void BrowserWindow::set_current_tab(Tab* tab)
     update_pointer_lock_toast();
     reposition_page_cards();
     Application::the().report_active_view();
+    // FlameBird: a folder's open bookmark is drawn selected while its tab is.
+    m_tabs_container->tab_bar()->sidebar_folders().update();
+    update_popup_bar();
 }
 
 void BrowserWindow::show_page_card(PageCardSlot slot, QString const& title, QString const& text, Vector<PageCard::Button> buttons)
@@ -1401,14 +2195,14 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
 
 // A discarded tab stands in the tab strip as one that a restored session hasn't loaded yet, which it is replaced with.
 // Closing the tab's view closes its pages, and so lets the processes that hosted them exit if they host nothing else.
-void BrowserWindow::discard_tab(Tab& tab)
+void BrowserWindow::discard_tab(Tab& tab, bool allow_pinned)
 {
     // NB: The Hub decides which tabs to discard. The user may have selected or pinned the tab while the request was on
     //     its way, or its window may have stopped keeping its history, which the Hub learns of soon after. A tab that
     //     reviews a report would lose the report, which only its page holds, and one with an unfinished edit of its
     //     address would lose the edit.
     auto index = tab_index(&tab);
-    if (index < 0 || &tab == m_current_tab || tab.is_pinned() || tab.is_in_report_review() || tab.location_edit_with_parked_editing()) {
+    if (index < 0 || &tab == m_current_tab || (!allow_pinned && tab.is_pinned()) || tab.is_in_report_review() || tab.location_edit_with_parked_editing()) {
         tab.view().decline_discard();
         return;
     }
@@ -1434,6 +2228,8 @@ void BrowserWindow::discard_tab(Tab& tab)
         .first_load = {},
     };
     auto* discarded_tab = new Tab(this, AK::move(deferred_tab));
+    discarded_tab->set_pinned(tab.is_pinned());
+    discarded_tab->set_pinned_url(tab.pinned_url());
     discarded_tab->set_needs_attention(tab.needs_attention());
     // NB: The tab that stands in for the discarded one takes its place among the tabs that the window and other tabs
     //     refer to, such as the background tabs opened from the current tab, which new ones open after.
@@ -1543,7 +2339,11 @@ int BrowserWindow::constrain_insertion_index(int index, bool pinned) const
     auto pinned_count = pinned_tab_count();
     if (pinned)
         return clamp(index, 0, pinned_count);
-    return clamp(index, pinned_count, m_tabs_container->count());
+    // FlameBird: a sidebar folder's open tab stays at the end of the strip, where it is left out of the list.
+    auto end = m_tabs_container->count();
+    while (end > pinned_count && m_tabs_container->tab(end - 1)->folder_entry_id().has_value())
+        --end;
+    return clamp(index, pinned_count, end);
 }
 
 void BrowserWindow::pin_tab(Tab& tab, Optional<int> pinned_index)
@@ -1555,6 +2355,17 @@ void BrowserWindow::pin_tab(Tab& tab, Optional<int> pinned_index)
     auto pinned_count = pinned_tab_count();
     auto destination = clamp(pinned_index.value_or(pinned_count), 0, pinned_count);
     tab.set_pinned(true);
+    // FlameBird: the essential remembers the page it was pinned with, as a bookmark in its space's essentials folder.
+    if (!m_is_syncing_essentials && is_private() == WebView::IsPrivate::No && !tab.essential_id().has_value()) {
+        if (auto folder_id = essentials_folder_id(); folder_id.has_value()) {
+            m_is_syncing_essentials = true;
+            auto title = tab.title().isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(tab.title()) };
+            auto favicon_hash = tab.is_loaded() ? tab.view().favicon_hash() : Optional<String> {};
+            tab.set_essential_id(Application::bookmark_store().add_bookmark(tab.url(), AK::move(title), AK::move(favicon_hash), *folder_id));
+            m_is_syncing_essentials = false;
+        }
+    }
+    tab.set_pinned_url(tab.url());
     if (index != destination)
         m_tabs_container->tab_bar()->moveTab(index, destination);
     pinned_state_changed(tab);
@@ -1567,6 +2378,16 @@ void BrowserWindow::unpin_tab(Tab& tab)
         return;
 
     auto destination = pinned_tab_count() - 1;
+    // FlameBird: an essential that is unpinned leaves its space's essentials, and its bookmark goes with it.
+    if (auto essential_id = tab.essential_id(); essential_id.has_value()) {
+        tab.set_essential_id({});
+        if (!m_is_syncing_essentials && Application::bookmark_store().find_item_by_id(*essential_id).has_value()) {
+            m_is_syncing_essentials = true;
+            Application::bookmark_store().remove_item(*essential_id);
+            m_is_syncing_essentials = false;
+        }
+    }
+    tab.set_pinned_url({});
     tab.set_pinned(false);
     if (index != destination)
         m_tabs_container->tab_bar()->moveTab(index, destination);
@@ -1646,8 +2467,10 @@ void BrowserWindow::tab_title_changed(int index, QString const& title)
     m_tabs_container->set_tab_text(index, title);
     m_tabs_container->set_tab_tooltip(index, title);
 
-    if (m_tabs_container->current_index() == index)
+    if (m_tabs_container->current_index() == index) {
         update_window_title(title);
+        update_popup_bar();
+    }
 }
 
 void BrowserWindow::tab_favicon_changed(int index, QIcon const& icon)
@@ -1662,6 +2485,115 @@ void BrowserWindow::update_chrome_style()
     menuBar()->setStyleSheet(ChromeStyle::menu_bar_style_sheet(Theme::chrome_palette(*this)));
     if (m_ladybird_menu_zoom_row)
         m_ladybird_menu_zoom_row->update_style();
+    if (m_popup_bar) {
+        auto const& chrome = Theme::chrome(*this);
+        auto const& panel = Theme::panel();
+        m_popup_bar->setStyleSheet(QStringLiteral("#FlameBirdPopupBar { background: %1; border-bottom: 1px solid %2; }")
+                .arg(chrome.toolbar.name(QColor::HexArgb), chrome.divider.name(QColor::HexArgb)));
+        m_popup_title->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;").arg(panel.text.name()));
+        m_popup_domain->setStyleSheet(QStringLiteral("color: %1;").arg(panel.muted.name()));
+        auto button_style = QStringLiteral("QPushButton { border: 1px solid %1; border-radius: 6px; padding: 3px 10px; background: %2; color: %3; }"
+                                           " QPushButton:hover { background: %4; }")
+                                .arg(chrome.divider.name(QColor::HexArgb), panel.control.name(QColor::HexArgb), panel.text.name(), chrome.hover.name(QColor::HexArgb));
+        m_popup_copy_button->setStyleSheet(button_style);
+        m_popup_open_tab_button->setStyleSheet(button_style);
+    }
+}
+
+void BrowserWindow::initialize_popup_bar(QVBoxLayout& main_layout)
+{
+    m_popup_bar = new QWidget(this);
+    m_popup_bar->setObjectName("FlameBirdPopupBar");
+    m_popup_bar->setFixedHeight(38);
+    auto* layout = new QHBoxLayout(m_popup_bar);
+    layout->setContentsMargins(12, 4, 12, 4);
+    layout->setSpacing(8);
+
+    m_popup_title = new QLabel(m_popup_bar);
+    m_popup_title->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    m_popup_title->setMaximumWidth(280);
+
+    m_popup_domain = new QLabel(m_popup_bar);
+    m_popup_domain->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_popup_domain->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+
+    m_popup_copy_button = new QPushButton("Copy Link", m_popup_bar);
+    m_popup_copy_button->setFocusPolicy(Qt::NoFocus);
+    m_popup_copy_button->setCursor(Qt::PointingHandCursor);
+    QObject::connect(m_popup_copy_button, &QPushButton::clicked, this, [this] {
+        auto* tab = current_tab();
+        if (!tab || !tab->is_loaded())
+            return;
+        if (auto* clipboard = QApplication::clipboard())
+            clipboard->setText(qstring_from_ak_string(tab->view().url().serialize()));
+        m_popup_copy_button->setText("Copied");
+        QTimer::singleShot(1500, this, [this] {
+            if (m_popup_copy_button)
+                m_popup_copy_button->setText("Copy Link");
+        });
+    });
+
+    m_popup_open_tab_button = new QPushButton("Open as Tab", m_popup_bar);
+    m_popup_open_tab_button->setFocusPolicy(Qt::NoFocus);
+    m_popup_open_tab_button->setCursor(Qt::PointingHandCursor);
+    QObject::connect(m_popup_open_tab_button, &QPushButton::clicked, this, &BrowserWindow::open_popup_as_tab);
+
+    layout->addWidget(m_popup_title);
+    layout->addWidget(m_popup_domain, 1);
+    layout->addWidget(m_popup_copy_button);
+    layout->addWidget(m_popup_open_tab_button);
+
+    main_layout.addWidget(m_popup_bar);
+    update_popup_bar();
+}
+
+void BrowserWindow::update_popup_bar()
+{
+    if (!m_popup_bar)
+        return;
+    auto* tab = current_tab();
+    if (!tab)
+        return;
+    auto title = tab->title().isEmpty() ? QStringLiteral("Popup") : tab->title();
+    m_popup_title->setText(m_popup_title->fontMetrics().elidedText(title, Qt::ElideRight, m_popup_title->maximumWidth()));
+    if (tab->is_loaded()) {
+        auto url = tab->view().url();
+        auto host = url.host().has_value() ? qstring_from_ak_string(url.serialized_host()) : qstring_from_ak_string(url.serialize());
+        m_popup_domain->setText(host);
+        m_popup_domain->setToolTip(qstring_from_ak_string(url.serialize()));
+    }
+}
+
+void BrowserWindow::open_popup_as_tab()
+{
+    auto index = m_tabs_container->current_index();
+    if (index < 0)
+        return;
+
+    BrowserWindow* target = nullptr;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* window = qobject_cast<BrowserWindow*>(widget);
+        if (window && window != this && window->is_popup_window() == IsPopupWindow::No && window->is_private() == m_is_private) {
+            target = window;
+            break;
+        }
+    }
+
+    if (!target) {
+        WindowConfiguration configuration {
+            .x = Web::DevicePixels { pos().x() },
+            .y = Web::DevicePixels { pos().y() },
+            .width = Web::DevicePixels { max(width(), 1000) },
+            .height = Web::DevicePixels { max(height(), 720) },
+        };
+        target = &Application::the().new_window({}, configuration, IsPopupWindow::No, m_is_private, {}, ShowWindow::No);
+    }
+
+    move_tab_to_window(index, *target, target->tab_count());
+    target->show();
+    target->activateWindow();
+    target->raise();
+    close();
 }
 
 void BrowserWindow::initialize_tab_buttons(Tab* tab)
@@ -1934,6 +2866,12 @@ void BrowserWindow::tab_audio_state_changed(int index)
     if (index < 0)
         return;
     update_tab_audio_button(*m_tabs_container->tab(index));
+    update_media_center();
+}
+
+void BrowserWindow::update_media_center()
+{
+    m_tabs_container->update_media_center();
 }
 
 // The tab is shown playing audio, muted or not, while the view shows it playing audio. A muted tab keeps its button, as
@@ -2093,6 +3031,8 @@ void BrowserWindow::place_popup_window(Web::HTML::WebViewHints const& hints, QSc
 void BrowserWindow::enter_fullscreen()
 {
     m_tabs_container->set_tab_bar_visible(false);
+    if (m_popup_bar)
+        m_popup_bar->hide();
 
     // The window comes back in the state it had: A window the user already made full screen stays so after the page
     // leaves full screen, and a maximized one is maximized again.
@@ -2108,7 +3048,12 @@ void BrowserWindow::exit_fullscreen()
     if (!current_tab())
         return;
 
-    m_tabs_container->set_tab_bar_visible(true);
+    if (m_is_popup_window == IsPopupWindow::Yes) {
+        if (m_popup_bar)
+            m_popup_bar->show();
+    } else {
+        m_tabs_container->set_tab_bar_visible(true);
+    }
 
     // A full-screen window is no longer maximized, so it has to ask to be maximized again. On macOS, the window is
     // zoomed again as it leaves full screen, and asking for the normal state would then unzoom it.

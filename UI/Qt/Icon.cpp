@@ -1152,8 +1152,9 @@ QSize physical_size_for_device_pixel_ratio(QSize size, qreal device_pixel_ratio)
 }
 
 // The logomark traces x = sin 2t, y = sin 3t, scaled 179 : 145, on a box of 22 by 18.4 around its middle.
-static constexpr auto LOGOMARK_PATH = "M0 0 L1.39 1.68 L2.76 3.29 L4.07 4.76 L5.30 6.02 L6.43 7.02 L7.43 7.70 L8.29 8.06 L8.99 8.06 L9.51 7.70 L9.85 7.02 L9.99 6.02 L9.95 4.76 L9.70 3.29 L9.27 1.68 L8.66 0 L7.88 -1.68 L6.95 -3.29 L5.88 -4.76 L4.69 -6.02 L3.42 -7.02 L2.08 -7.70 L0.70 -8.06 L-0.70 -8.06 L-2.08 -7.70 L-3.42 -7.02 L-4.69 -6.02 L-5.88 -4.76 L-6.95 -3.29 L-7.88 -1.68 L-8.66 0 L-9.27 1.68 L-9.70 3.29 L-9.95 4.76 L-9.99 6.02 L-9.85 7.02 L-9.51 7.70 L-8.99 8.06 L-8.29 8.06 L-7.43 7.70 L-6.43 7.02 L-5.30 6.02 L-4.07 4.76 L-2.76 3.29 L-1.39 1.68 L0 0 L1.39 -1.68 L2.76 -3.29 L4.07 -4.76 L5.30 -6.02 L6.43 -7.02 L7.43 -7.70 L8.29 -8.06 L8.99 -8.06 L9.51 -7.70 L9.85 -7.02 L9.99 -6.02 L9.95 -4.76 L9.70 -3.29 L9.27 -1.68 L8.66 0 L7.88 1.68 L6.95 3.29 L5.88 4.76 L4.69 6.02 L3.42 7.02 L2.08 7.70 L0.70 8.06 L-0.70 8.06 L-2.08 7.70 L-3.42 7.02 L-4.69 6.02 L-5.88 4.76 L-6.95 3.29 L-7.88 1.68 L-8.66 0 L-9.27 -1.68 L-9.70 -3.29 L-9.95 -4.76 L-9.99 -6.02 L-9.85 -7.02 L-9.51 -7.70 L-8.99 -8.06 L-8.29 -8.06 L-7.43 -7.70 L-6.43 -7.02 L-5.30 -6.02 L-4.07 -4.76 L-2.76 -3.29 L-1.39 -1.68 Z"sv;
-static constexpr QRectF LOGOMARK_BOUNDS { -11, -9.2, 22, 18.4 };
+// FlameBird: a phoenix drawn in lines, whose wings close into a ring around it.
+static constexpr auto LOGOMARK_PATH = "M58 64 C 42 76 20 78 13 60 C 6 40 22 16 48 12 M70 64 C 86 76 108 78 115 60 C 122 40 106 16 80 12 M58 56 C 46 64 30 64 26 52 C 22 40 30 30 42 27 M70 56 C 82 64 98 64 102 52 C 106 40 98 30 86 27 M64 88 C 56 80 56 66 62 54 C 64 48 62 40 64 34 M64 34 C 66 28 72 26 76 30 L 82 32 M64 88 C 56 104 38 110 24 98 M64 88 C 72 104 90 110 104 98 M64 88 C 60 98 68 104 64 116"sv;
+static constexpr QRectF LOGOMARK_BOUNDS { 4, 6, 120, 116 };
 
 void paint_logomark(QPainter& painter, QRectF const& rect, QColor const& color, qreal stroke_width)
 {

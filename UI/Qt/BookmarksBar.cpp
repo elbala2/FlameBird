@@ -496,7 +496,16 @@ void BookmarksBar::rebuild()
     };
 
     auto& bookmarks = Application::bookmarks();
-    for (auto const& item : Application::bookmark_store().root_items()) {
+    // FlameBird: the bar shows the current space's folder, or the top of the bookmarks, without the spaces' own folders
+    //            (their essentials, and the other spaces).
+    auto const* items = &Application::bookmark_store().root_items();
+    if (m_root_folder_id.has_value()) {
+        if (auto folder = Application::bookmark_store().find_item_by_id(*m_root_folder_id); folder.has_value() && folder->is_folder())
+            items = &folder->folder().children;
+    }
+    for (auto const& item : *items) {
+        if (m_space_folder_ids.contains_slow(item.id))
+            continue;
         if (item.is_bookmark()) {
             auto& action = bookmarks.create_bookmark_action(*this, item);
             addAction(&action);
@@ -533,6 +542,99 @@ void BookmarksBar::rebuild()
         for (auto const& [id, item] : previous_items) {
             if (!current_ids.contains(id) && !item.image.isNull())
                 slide_out(item.index, item.image);
+        }
+    }
+
+    if (m_is_sidebar) {
+        // NB: The window forgets the tabs of bookmarks that were removed only once the bar has been rebuilt without them.
+        QTimer::singleShot(0, this, [this] {
+            if (auto* window = qobject_cast<BrowserWindow*>(this->window()))
+                window->prune_folder_entries();
+            refresh_folder_entries();
+        });
+    }
+}
+
+static void for_each_bookmark_action(QList<QAction*> const& actions, Function<void(QAction&)> const& callback)
+{
+    for (auto* action : actions) {
+        if (auto* menu = action->menu()) {
+            for_each_bookmark_action(menu->actions(), callback);
+            continue;
+        }
+        if (action->property("type").toString() == QStringLiteral("bookmark"))
+            callback(*action);
+    }
+}
+
+void BookmarksBar::set_root_folder(Optional<String> folder_id, Vector<String> space_folder_ids)
+{
+    if (m_root_folder_id == folder_id && m_space_folder_ids == space_folder_ids)
+        return;
+    m_root_folder_id = AK::move(folder_id);
+    m_space_folder_ids = AK::move(space_folder_ids);
+    rebuild();
+}
+
+void BookmarksBar::set_is_sidebar(bool is_sidebar)
+{
+    m_is_sidebar = is_sidebar;
+    refresh_folder_entries();
+}
+
+// In the sidebar, a bookmark opens as its folder's own tab, or goes back to that tab if it is open already. An open one
+// is marked with a dot before its title.
+void BookmarksBar::refresh_folder_entries()
+{
+    if (!m_is_sidebar)
+        return;
+    auto* window = qobject_cast<BrowserWindow*>(this->window());
+    if (!window)
+        return;
+
+    for_each_bookmark_action(actions(), [&](QAction& action) {
+        auto id = action.property("id").toString();
+        if (!action.property("flamebird_title").isValid()) {
+            action.setProperty("flamebird_title", action.text());
+            QObject::disconnect(&action, &QAction::triggered, nullptr, nullptr);
+            QObject::connect(&action, &QAction::triggered, this, [this, id] {
+                if (auto* window = qobject_cast<BrowserWindow*>(this->window()))
+                    window->open_folder_entry(ak_string_from_qstring(id));
+            });
+        }
+        auto title = action.property("flamebird_title").toString();
+        auto id_string = ak_string_from_qstring(id);
+        auto is_open = window->folder_entry_tab(id_string) != nullptr;
+        action.setText(is_open ? QStringLiteral("\u25CF ") + title : title);
+        auto font = action.font();
+        font.setBold(is_open);
+        action.setFont(font);
+    });
+}
+
+QString BookmarksBar::tab_drop_folder_at(QPoint global_position) const
+{
+    if (!isVisible())
+        return {};
+    auto* button = as_if<QToolButton>(childAt(mapFromGlobal(global_position)));
+    if (!button || !button->property(BOOKMARK_ITEM_PROPERTY).toBool() || !button->defaultAction() || !button->defaultAction()->menu())
+        return {};
+    return bookmark_item_id(*button->defaultAction());
+}
+
+void BookmarksBar::set_tab_drop_folder(QString const& folder_id)
+{
+    if (m_tab_drop_folder_id == folder_id)
+        return;
+    m_tab_drop_folder_id = folder_id;
+    for (auto* action : actions()) {
+        auto* button = as_if<QToolButton>(widgetForAction(action));
+        if (!button || !button->property(BOOKMARK_ITEM_PROPERTY).toBool())
+            continue;
+        auto is_target = !folder_id.isEmpty() && action->menu() && bookmark_item_id(*action) == folder_id;
+        if (button->property(BOOKMARK_DROP_TARGET_PROPERTY).toBool() != is_target) {
+            button->setProperty(BOOKMARK_DROP_TARGET_PROPERTY, is_target);
+            button->update();
         }
     }
 }
@@ -1069,6 +1171,9 @@ void BookmarksBar::drop_dragged_item(QPoint global_position)
     if (is_in_overflow_menu && !target.folder_action)
         folder_menu = nullptr;
     auto folder_id = folder_menu ? ak_string_from_qstring(folder_menu->property("id").toString()) : Optional<String> {};
+    // FlameBird: the sidebar's bar shows the current space's folder, which is where an item dropped on it goes.
+    if (!folder_id.has_value() && m_is_sidebar)
+        folder_id = m_root_folder_id;
 
     auto parent_folder = folder_id.has_value() ? store.find_item_by_id(*folder_id) : Optional<BookmarkItem const&> {};
     auto const& siblings = parent_folder.has_value() ? parent_folder->folder().children : store.root_items();

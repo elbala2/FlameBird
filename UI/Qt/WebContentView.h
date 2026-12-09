@@ -155,6 +155,8 @@ public:
     void set_device_pixel_ratio(double);
     void set_vertical_tab_overlay_insets(int left, int right);
     void set_bookmarks_bar_overlay_height(int);
+    // FlameBird: the height of an auto-hidden toolbar that is showing over the top of the page.
+    void set_toolbar_overlay_height(int);
     // How much the page is dimmed under a page dialog, from 0 to 1, where the page is presented above anything Qt paints
     // over it.
     void set_page_dim(qreal);
@@ -555,6 +557,9 @@ private:
     int m_vertical_tab_overlay_left { 0 };
     int m_vertical_tab_overlay_right { 0 };
     int m_bookmarks_bar_overlay_height { 0 };
+    int m_toolbar_overlay_height { 0 };
+    // Whatever chrome floats over the top of the page: the bookmarks bar shown on hover, or the auto-hidden toolbar.
+    int top_overlay_height() const { return max(m_bookmarks_bar_overlay_height, m_toolbar_overlay_height); }
 #endif
 };
 

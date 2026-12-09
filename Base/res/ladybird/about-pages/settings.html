@@ -988,7 +988,7 @@
 
         <main class="settings-content">
             <p id="save-failed-note" class="save-failed-note" role="alert" hidden>
-                Ladybird couldn’t save your settings, so changes last only until you quit.
+                FlameBird couldn’t save your settings, so changes last only until you quit.
             </p>
             <p id="search-empty" class="search-empty" hidden>No settings match this search.</p>
             <div class="tab-panel active" id="tab-appearance" data-title="Appearance">
@@ -1114,6 +1114,14 @@
                                 Expand vertical tabs on hover when collapsed
                             </label>
                             <input id="vertical-tabs-expand-on-hover" type="checkbox" switch />
+                        </div>
+                        <div class="card-group inline-container control-row hidden">
+                            <label for="autohide-sidebar">Hide the sidebar until the pointer reaches its edge</label>
+                            <input id="autohide-sidebar" type="checkbox" switch />
+                        </div>
+                        <div class="card-group inline-container control-row">
+                            <label for="autohide-toolbar">Hide the toolbar until the pointer reaches the top</label>
+                            <input id="autohide-toolbar" type="checkbox" switch />
                         </div>
                         <div class="card-group inline-container control-row hidden">
                             <label for="vertical-tabs-position">Sidebar position</label>
@@ -1337,9 +1345,9 @@
                     <div class="card-body">
                         <div class="card-group inline-container control-row">
                             <label for="passkeys-show">
-                                Passkeys in Ladybird
+                                Passkeys in FlameBird
                                 <p id="passkeys-description" class="description">
-                                    Ladybird keeps the passkeys that you create with it on this device. Passkeys on a
+                                    FlameBird keeps the passkeys that you create with it on this device. Passkeys on a
                                     security key are not listed here.
                                 </p>
                             </label>
@@ -1351,7 +1359,7 @@
 
                 <h3 class="card-title">Automatic connections</h3>
                 <p class="description">
-                    Services are automatic connections Ladybird makes for browser features in the background. These
+                    Services are automatic connections FlameBird makes for browser features in the background. These
                     controls do not affect normal browsing or actions you explicitly request, such as updating filter
                     lists.
                 </p>
@@ -1377,7 +1385,7 @@
                         <label for="update-checks">
                             Update checks
                             <p id="update-checks-description" class="description">
-                                Ladybird tells you when a newer version is available. Shares your version and system
+                                FlameBird tells you when a newer version is available. Shares your version and system
                                 type, without an identifier.
                             </p>
                         </label>
