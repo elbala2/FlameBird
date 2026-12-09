@@ -814,6 +814,11 @@ private:
         // At rest, the panel is the toolbar or the sidebar under the field.
         auto const& chrome = Theme::chrome(*this);
         if (!m_expanded) {
+#if !defined(AK_OS_MACOS) && !defined(USE_DIRECTX)
+            // FlameBird: in the sidebar the panel is see-through, so that the space's colors show around the field.
+            if (m_in_sidebar)
+                return;
+#endif
             painter.fillRect(rect(), m_in_sidebar ? chrome.sidebar : chrome.toolbar);
             return;
         }
@@ -1569,6 +1574,19 @@ void WindowToolbar::raise_field_panel()
 #endif
 }
 
+QWidget* WindowToolbar::field_panel() const
+{
+    return m_field_panel.data();
+}
+
+void WindowToolbar::set_field_panel_held(bool held)
+{
+    if (m_field_panel_held == held)
+        return;
+    m_field_panel_held = held;
+    update_field_panel();
+}
+
 void WindowToolbar::update_field_panel()
 {
     if (!m_field_panel)
@@ -1593,7 +1611,7 @@ void WindowToolbar::update_field_panel()
     auto margins_at_rest = field_margins_at_rest();
     auto field_height = m_location_edit_container->sizeHint().height() - m_location_edit_layout->contentsMargins().top() - m_location_edit_layout->contentsMargins().bottom();
     m_field_slot->setFixedHeight(field_height + margins_at_rest.top() + margins_at_rest.bottom());
-    if (!m_field_slot->isVisible()) {
+    if (!m_field_slot->isVisible() || m_field_panel_held) {
         m_field_panel->hide();
         return;
     }

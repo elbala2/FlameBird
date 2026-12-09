@@ -18,11 +18,7 @@ const updateVerticalTabsDependentSettings = () => {
     autohideSidebar.parentElement.classList.toggle("hidden", !verticalTabsEnabled);
     // With everything in the sidebar there is no toolbar above the page, and it hides along with the sidebar.
     autohideToolbar.parentElement.classList.toggle("hidden", verticalTabsEnabled && !!TAB_SETTINGS.everythingInSidebar);
-    // With everything in the sidebar, the sidebar is always on the left.
-    verticalTabsPosition.parentElement.classList.toggle(
-        "hidden",
-        !verticalTabsEnabled || !!TAB_SETTINGS.everythingInSidebar
-    );
+    verticalTabsPosition.parentElement.classList.toggle("hidden", !verticalTabsEnabled);
     showBookmarksBar.parentElement.classList.toggle(
         "hidden",
         verticalTabsEnabled && !!TAB_SETTINGS.everythingInSidebar

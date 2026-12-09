@@ -97,6 +97,10 @@ public:
     // While the sidebar opens or closes, the field's panel shows only within this part of the window, as the page and the
     // sidebar slide under it.
     void set_field_clip(Optional<QRect>);
+    // FlameBird: the address field's floating panel, which a space change pictures with the rest of the chrome. While
+    // held, the panel stays hidden, so that the picture of it slides in its place.
+    QWidget* field_panel() const;
+    void set_field_panel_held(bool);
 
     void show_downloads_popover();
     void update_downloads_button();
@@ -149,6 +153,7 @@ private:
     QWidget* m_sidebar_footer { nullptr };
     // The field's container floats in this panel over the field's slot, and grows while it lists suggestions.
     QPointer<FieldPanel> m_field_panel;
+    bool m_field_panel_held { false };
     QWidget* m_field_slot { nullptr };
     QWidget* m_suggestions_area { nullptr };
     bool m_window_controls_visible { false };

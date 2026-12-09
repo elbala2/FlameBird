@@ -642,6 +642,7 @@ private:
     Vector<QPointer<QWidget>> m_space_slides;
     QWidget* space_change_target() const;
     Vector<QWidget*> space_change_targets() const;
+    QPixmap picture_for_space_change(QWidget& target) const;
     void update_space_button();
     SidebarContents m_sidebar_contents;
     // The current space's colors, which tint the sidebar or the strip of tabs.

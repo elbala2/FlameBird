@@ -427,7 +427,7 @@ void CustomizeSidebar::refresh()
     m_space_switcher->set_title(vertical ? "Space switcher" : "Space button");
     m_space_switcher->set_detail(vertical ? "A button per space at the foot of the sidebar." : "The current space before the tabs, with a menu of the others.");
     m_new_tab_button->set_detail(vertical ? "Under the tabs." : "After the last tab.");
-    m_sidebar_on_right->setVisible(choice == LayoutChoice::DownTheSide);
+    m_sidebar_on_right->setVisible(vertical);
     m_autohide_sidebar->setVisible(vertical);
     m_expand_on_hover->setVisible(vertical && !settings.autohide_sidebar);
     // With everything in the sidebar, the toolbar is in the sidebar too.

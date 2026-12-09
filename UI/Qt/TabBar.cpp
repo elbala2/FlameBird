@@ -4602,6 +4602,25 @@ bool TabWidget::eventFilter(QObject* watched, QEvent* event)
         return true;
     }
 
+    // FlameBird: outside the sidebar, the toolbar takes the space's colors too. Floating over the page, it also has a
+    // clear edge toward the page, as the floating sidebar does.
+    if (watched == m_toolbar && event->type() == QEvent::Paint && m_toolbar->parentWidget() != m_vertical_tab_bar_column) {
+        auto floats = autohides_toolbar() && m_toolbar_follows_page_column;
+        if (floats || !m_space_colors.is_empty()) {
+            QPainter painter(m_toolbar);
+            auto const& chrome = Theme::chrome(*this);
+            auto rect = QRectF(m_toolbar->rect());
+            painter.fillRect(rect, chrome.toolbar);
+            SpaceTheme::paint_tint(painter, rect, m_space_colors);
+            if (floats) {
+                painter.setRenderHint(QPainter::Antialiasing, false);
+                painter.setPen(QPen(chrome.divider, 1));
+                painter.drawLine(m_toolbar->rect().bottomLeft(), m_toolbar->rect().bottomRight());
+            }
+            return true;
+        }
+    }
+
     // FlameBird: the strip of tabs along the top takes the space's colors too.
     if (watched == m_tab_bar_row && event->type() == QEvent::Paint && !m_space_colors.is_empty()) {
         QPainter painter(m_tab_bar_row);
@@ -4895,7 +4914,10 @@ bool TabWidget::vertical_tabs_are_on_right() const
 
 bool TabWidget::window_controls_are_on_left() const
 {
-    return (m_vertical_tabs_enabled && m_everything_in_sidebar) || window_controls_on_left();
+    // With everything in the sidebar, the window controls are in it, on its side of the window.
+    if (m_vertical_tabs_enabled && m_everything_in_sidebar)
+        return !vertical_tabs_are_on_right();
+    return window_controls_on_left();
 }
 
 int TabWidget::vertical_tabs_layout_width() const
@@ -5521,6 +5543,10 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
         if (vertical_tabs_hold_window_controls())
             trailing_room -= m_window_controls->sizeHint().width();
         auto trailing_margin = vertical_tabs_are_on_right() ? (vertical_tabs_hold_window_controls() ? 0 : trailing_room) : SIDEBAR_TOGGLE_PAGE_SIDE_MARGIN;
+        // FlameBird: with everything in the sidebar on the right, the row mirrors the left one.
+        auto mirrors_left_row = vertical_tabs_are_on_right() && toolbar_is_in_sidebar();
+        if (mirrors_left_row)
+            trailing_margin = vertical_tabs_hold_window_controls() ? 0 : SIDEBAR_TOGGLE_PAGE_SIDE_MARGIN;
         top_row_layout->setContentsMargins(vertical_tabs_are_on_right() ? SIDEBAR_TOGGLE_PAGE_SIDE_MARGIN : 0, 0, trailing_margin, 0);
         top_row_layout->addStrut(WindowToolbar::toolbar_height(should_show_window_controls_in_tab_toolbar()));
         if (!sidebar_toggle_stays_in_corner() && !vertical_tabs_are_on_right()) {
@@ -5529,7 +5555,20 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
             m_vertical_tabs_toggle_button->set_size({ VERTICAL_TABS_TOGGLE_BUTTON_SIZE, VERTICAL_TABS_TOGGLE_BUTTON_SIZE });
             m_vertical_tabs_toggle_button->setVisible(m_show_sidebar_button);
         }
-        if (vertical_tabs_are_on_right()) {
+        if (mirrors_left_row) {
+            // The navigation buttons are at the edge toward the page, and the Ladybird button and window controls at
+            // the window's edge.
+            auto& navigation_buttons = m_toolbar->navigation_buttons();
+            top_row_layout->addWidget(&navigation_buttons, 0, Qt::AlignVCenter);
+            navigation_buttons.show();
+            top_row_layout->addStretch(1);
+            top_row_layout->addSpacing(SIDEBAR_TOGGLE_MINIMUM_GAP);
+            top_row_layout->addWidget(m_ladybird_buttons, 0, Qt::AlignVCenter);
+            if (!use_native_macos_window_controls() && vertical_tabs_hold_window_controls() && !m_vertical_tabs_toggling) {
+                top_row_layout->addSpacing(SIDEBAR_TOGGLE_MINIMUM_GAP);
+                top_row_layout->addWidget(m_window_controls, 0, Qt::AlignVCenter);
+            }
+        } else if (vertical_tabs_are_on_right()) {
             top_row_layout->addStretch(1);
             auto& buttons = m_toolbar->trailing_sidebar_slot();
             top_row_layout->addWidget(&buttons, 0, Qt::AlignVCenter);
@@ -5576,7 +5615,7 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
     }
 
     if (m_vertical_tabs_expanded) {
-        if (!vertical_tabs_are_on_right()) {
+        if (!vertical_tabs_are_on_right() || toolbar_is_in_sidebar()) {
             m_ladybird_buttons->setParent(m_vertical_tab_bar_column);
             m_ladybird_button->set_tile_vertical_offset(0);
             m_ladybird_buttons->show();
@@ -6729,6 +6768,7 @@ void TabWidget::update_space_switcher()
     }
     m_vertical_tab_bar_column->update();
     m_tab_bar_row->update();
+    m_toolbar->update();
     for (auto const& space : Application::space_store().spaces()) {
         auto* button = new SpaceSwitcherButton(m_space_switcher);
         auto icon = space.icon.is_empty() ? qstring_from_ak_string(space.name).left(1).toUpper() : qstring_from_ak_string(space.icon);
@@ -7621,6 +7661,22 @@ Vector<QWidget*> TabWidget::space_change_targets() const
     return targets;
 }
 
+// FlameBird: a picture of a part of the chrome as it shows, with the address field's panel, which floats over the
+// window rather than inside it, drawn in its place.
+QPixmap TabWidget::picture_for_space_change(QWidget& target) const
+{
+    auto picture = target.grab();
+    auto* panel = m_toolbar->field_panel();
+    if (!panel || panel->size().isEmpty() || panel->parentWidget() == nullptr)
+        return picture;
+    auto panel_rect = QRect(panel->parentWidget()->mapTo(&target, panel->pos()), panel->size());
+    if (!panel_rect.intersects(target.rect()))
+        return picture;
+    QPainter painter(&picture);
+    painter.drawPixmap(panel_rect.topLeft(), panel->grab());
+    return picture;
+}
+
 void TabWidget::begin_space_change()
 {
     for (auto& slide : m_space_slides) {
@@ -7628,21 +7684,27 @@ void TabWidget::begin_space_change()
             slide->deleteLater();
     }
     m_space_slides.clear();
+    m_toolbar->set_field_panel_held(false);
     if (SystemAppearance::prefers_reduced_motion())
         return;
     // The old space stays pictured over each part of the chrome while its tabs are swapped for the new space's.
     for (auto* target : space_change_targets()) {
-        auto* slide = new SpaceSlide(*target, target->grab());
+        auto* slide = new SpaceSlide(*target, picture_for_space_change(*target));
         slide->show();
         slide->raise();
         m_space_slides.append(slide);
     }
+    // The address field's panel would stay over the slides, so its picture goes with them while it hides.
+    if (!m_space_slides.is_empty())
+        m_toolbar->set_field_panel_held(true);
 }
 
 void TabWidget::animate_space_change(int direction)
 {
-    if (m_space_slides.is_empty())
+    if (m_space_slides.is_empty()) {
+        m_toolbar->set_field_panel_held(false);
         return;
+    }
     auto slides = m_space_slides;
 
     // The new space is pictured once its tabs have been laid out.
@@ -7659,17 +7721,19 @@ void TabWidget::animate_space_change(int direction)
                 continue;
             }
             slide->hide();
-            auto new_contents = target->grab();
+            auto new_contents = picture_for_space_change(*target);
             slide->setGeometry(target->rect());
             slide->set_new_contents(AK::move(new_contents), direction);
             slide->show();
             slide->raise();
             live_slides.append(slide);
         }
-        if (live_slides.is_empty())
+        if (live_slides.is_empty()) {
+            m_toolbar->set_field_panel_held(false);
             return;
+        }
 
-        // All the parts slide together, on one animation.
+        // All the parts slide together, on one animation, and the address field comes back once they are done.
         auto* animation = new QVariantAnimation(live_slides.first().data());
         animation->setDuration(380);
         animation->setEasingCurve(Motion::enter_easing());
@@ -7681,11 +7745,14 @@ void TabWidget::animate_space_change(int direction)
                     slide->set_progress(value.toReal());
             }
         });
-        connect(animation, &QVariantAnimation::finished, animation, [live_slides] {
+        QPointer<TabWidget> self = this;
+        connect(animation, &QVariantAnimation::finished, animation, [self, live_slides] {
             for (auto const& slide : live_slides) {
                 if (slide)
                     slide->deleteLater();
             }
+            if (self)
+                self->m_toolbar->set_field_panel_held(false);
         });
         animation->start();
     });
