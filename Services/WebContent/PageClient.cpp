@@ -42,7 +42,7 @@
 #include <LibWeb/DOM/MutationType.h>
 #include <LibWeb/DOM/Node.h>
 #include <LibWeb/DOM/NodeList.h>
-#include <LibWeb/Editing/WritingSuggestionController.h>
+#include <LibWeb/Editing/EditingHistory.h>
 #include <LibWeb/Fetch/Infrastructure/FetchController.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/Bodies.h>
 #include <LibWeb/Geolocation/GeolocationCoordinates.h>
@@ -59,7 +59,6 @@
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/SessionHistoryEntry.h>
-#include <LibWeb/HTML/TextDirectiveGenerator.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Infra/SerializedURL.h>
@@ -285,8 +284,8 @@ void PageClient::set_has_focus(bool has_focus)
         if (has_focus && navigable->is_local_root())
             document->reset_cursor_blink_cycle();
         // A writing suggestion is for the user typing in the window, so leaving the window drops it.
-        if (auto* controller = document->writing_suggestion_controller_if_exists(); controller && !has_focus)
-            controller->dismiss();
+        if (!has_focus)
+            Web::Editing::dismiss_writing_suggestion(*document);
         Web::Painting::request_document_repaint(*document, Web::InvalidateDisplayList::PaintCommands);
     }
 
@@ -1386,7 +1385,7 @@ Optional<URL::URL> PageClient::generate_text_fragment_url(u64 generation_id)
     if (!document || &(*range)->start_container()->document() != document.ptr() || &(*range)->end_container()->document() != document.ptr())
         return {};
 
-    return Web::HTML::generate_text_fragment_url(*document, **range, document->url());
+    return document->generate_text_fragment_url(**range, document->url());
 }
 
 void PageClient::page_did_request_context_menu(Web::HTML::CrossProcessId local_root_id, Web::CSSPixelPoint content_position, Web::ContextMenuForInputEventsTarget for_input_events_target, Optional<Utf16String> misspelled_word, GC::Ptr<Web::DOM::Range> selected_text_range)
@@ -1727,9 +1726,9 @@ void PageClient::page_did_request_dismiss_dialog()
     client().async_did_request_dismiss_dialog(m_id);
 }
 
-void PageClient::page_did_change_favicon(Gfx::Bitmap const& favicon)
+void PageClient::page_did_change_favicon(Web::HTML::CrossProcessId document_id, Optional<URL::URL> const& icon_url, Gfx::Bitmap const& favicon, Web::HTML::FaviconChangeCause cause)
 {
-    client().async_did_change_favicon(m_id, favicon.to_shareable_bitmap());
+    client().async_did_change_favicon(m_id, document_id, icon_url, favicon.to_shareable_bitmap(), cause);
 }
 
 Optional<Core::SharedVersion> PageClient::page_did_request_document_cookie_version(Core::SharedVersionIndex document_index)
@@ -2035,6 +2034,7 @@ void PageClient::page_did_close()
 
     // FIXME: Rename this IPC call
     client().async_did_close_browsing_context(m_id);
+    client().drop_requested_extension_resources(m_id);
 
     page().drop_retired_page_compositor_context();
 
@@ -2366,6 +2366,11 @@ void PageClient::request_file(Web::FileRequest file_request)
     client().request_file(m_id, move(file_request));
 }
 
+void PageClient::request_extension_resource(URL::URL const& url, ExtensionResourceCallback on_complete)
+{
+    client().request_extension_resource(m_id, url, move(on_complete));
+}
+
 void PageClient::request_file_for_webdriver(u64 command_id, Web::FileRequest file_request)
 {
     client().request_file_for_webdriver(m_id, command_id, move(file_request));
@@ -2508,6 +2513,19 @@ void PageClient::page_did_request_primary_paste()
 void PageClient::page_did_complete_paste_action()
 {
     client().update_input_method_state(m_id);
+}
+
+void PageClient::page_did_change_input_method_context()
+{
+    // NB: This runs during focus changes and DOM mutation, where computing the caret rect could force a layout. Push the
+    //     state from a coalesced deferred task instead.
+    if (m_has_pending_input_method_state_update)
+        return;
+    m_has_pending_input_method_state_update = true;
+    Web::Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(GC::Ref { *this }), [](auto& page_client) {
+        page_client->m_has_pending_input_method_state_update = false;
+        page_client->client().update_input_method_state(page_client->m_id);
+    }));
 }
 
 void PageClient::page_did_update_primary_selection(Utf16String const& text)
@@ -2736,11 +2754,6 @@ void PageClient::send_dom_mutation(Web::DOM::Node const& target, WebView::Mutati
     schedule_accessibility_tree_update();
 }
 
-void PageClient::page_did_take_screenshot(Gfx::ShareableBitmap const& screenshot)
-{
-    client().async_did_take_screenshot(m_id, screenshot);
-}
-
 WebDriverConnection& PageClient::ensure_webdriver_session()
 {
     if (!m_webdriver)
@@ -2748,11 +2761,11 @@ WebDriverConnection& PageClient::ensure_webdriver_session()
     return *m_webdriver;
 }
 
-void PageClient::run_webdriver_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments)
+void PageClient::run_webdriver_command(u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String const& name, JsonValue payload, Vector<String> arguments, Optional<Compositing::ScreenshotRequestId> screenshot_request_id)
 {
     if (Web::WebDriver::is_input_state_command(name) && !prepare_webdriver_input_command(command_id, navigable_id, payload))
         return;
-    ensure_webdriver_session().run_command(command_id, navigable_id, name, move(payload), move(arguments));
+    ensure_webdriver_session().run_command(command_id, navigable_id, name, move(payload), move(arguments), screenshot_request_id);
 }
 
 void PageClient::webdriver_did_set_current_browsing_context(u64 command_id, Web::HTML::CrossProcessId navigable_id)
@@ -3148,9 +3161,14 @@ Web::Compositor::CompositorHost const* PageClient::compositor_host() const
     return m_owner.compositor_host();
 }
 
-void PageClient::queue_screenshot_task(Optional<Web::UniqueNodeID> node_id, Web::ScreenshotOrigin origin)
+void PageClient::queue_screenshot_task(Compositing::ScreenshotRequestId request_id, Optional<Web::UniqueNodeID> node_id, Web::ScreenshotOrigin origin)
 {
-    page().queue_screenshot_task(node_id, origin);
+    page().queue_screenshot_task(request_id, node_id, origin);
+}
+
+void PageClient::page_did_cancel_screenshot(Compositing::ScreenshotRequestId request_id)
+{
+    client().async_did_cancel_screenshot(m_id, request_id);
 }
 
 }

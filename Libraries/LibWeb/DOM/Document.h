@@ -54,7 +54,6 @@
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
 #include <LibWeb/HTML/DocumentReadyState.h>
-#include <LibWeb/HTML/Focus.h>
 #include <LibWeb/HTML/GlobalEventHandlers.h>
 #include <LibWeb/HTML/PaintConfig.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
@@ -62,7 +61,6 @@
 #include <LibWeb/HTML/Scripting/ScriptRegistry.h>
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/SharedResourceRequest.h>
-#include <LibWeb/HTML/TextDirective.h>
 #include <LibWeb/Infra/SerializedURL.h>
 #include <LibWeb/InvalidateDisplayList.h>
 #include <LibWeb/Layout/LayoutRustFFI.h>
@@ -82,6 +80,7 @@
 #include <LibWebCommon/Fullscreen/FullscreenRequestType.h>
 #include <LibWebCommon/HTML/CrossOrigin/OpenerPolicy.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
+#include <LibWebCommon/HTML/FocusTrigger.h>
 #include <LibWebCommon/HTML/RegistrableDomainSuffix.h>
 #include <LibWebCommon/HTML/SandboxingFlagSet.h>
 #include <LibWebCommon/HTML/UserNavigationInvolvement.h>
@@ -208,6 +207,7 @@ enum class InvalidateLayoutTreeReason {
     X(ElementClientHeight, true)                    \
     X(ElementClientWidth, true)                     \
     X(ElementGetClientRects, true)                  \
+    X(ElementIsFocusableScrollContainer, false)     \
     X(ElementIsPotentiallyScrollable, false)        \
     X(ElementScroll, false)                         \
     X(ElementScrollHeight, false)                   \
@@ -274,6 +274,7 @@ enum class InvalidateLayoutTreeReason {
     X(ViewTimelineSource, false)                    \
     X(ViewTransitionCapture, false)                 \
     X(ViewTransitionPseudoElementStyles, false)     \
+    X(WindowInnerSize, true)                        \
     X(WindowScroll, false)
 
 enum class UpdateLayoutReason {
@@ -404,6 +405,8 @@ public:
     WebIDL::ExceptionOr<void> populate_with_html_head_and_body();
 
     GC::Ptr<Selection::Selection> get_selection() const;
+    // NB: The selection associated with the document, whatever its browsing context.
+    GC::Ptr<Selection::Selection> selection_object() const { return m_document_core.selection; }
     void set_needs_highlight_style_update(CSS::PseudoElement);
     [[nodiscard]] bool needs_highlight_style_update() const;
     void update_highlight_style_observability();
@@ -416,17 +419,11 @@ public:
     void remove_find_in_page_highlighted_matches_whose_text_changed();
     void note_find_in_page_dim_changed();
 
-    Editing::SpellingMarkers& spelling_markers();
-    Editing::SpellCheckController& spell_check_controller();
-    Editing::SpellCheckController* spell_check_controller_if_exists() { return m_spell_check_controller.ptr(); }
-
     Translation::DocumentTranslator& document_translator();
     Translation::DocumentTranslator* document_translator_if_exists() { return m_document_translator.ptr(); }
     void forget_document_translator();
-    Editing::WritingSuggestionController& writing_suggestion_controller();
-    Editing::WritingSuggestionController* writing_suggestion_controller_if_exists() { return m_writing_suggestion_controller.ptr(); }
-    Editing::WritingSuggestionController const* writing_suggestion_controller_if_exists() const { return m_writing_suggestion_controller.ptr(); }
-    bool has_spelling_markers() const;
+    bool has_spelling_markers() const { return m_document_core.style_flags & RustFFI::DOCUMENT_STYLE_HAS_SPELLING_MARKERS; }
+    bool editing_follows_caret() const { return m_document_core.style_flags & RustFFI::DOCUMENT_STYLE_EDITING_FOLLOWS_CARET; }
     void recompute_search_text_paint_states(Layout::BegunRead const&);
     void note_spelling_markers_changed();
     void recompute_spelling_error_paint_states(Layout::BegunRead const&);
@@ -696,7 +693,7 @@ public:
 
     void invalidate_layout_tree(InvalidateLayoutTreeReason);
 
-    void tear_down_layout_tree_for_svg_image_document(Badge<SVG::SVGDecodedImageData>);
+    void tear_down_layout_tree_for_svg_image_document();
 
     virtual WebIDL::ExceptionOr<void> cloned(Node&, bool) const override;
 
@@ -955,8 +952,16 @@ public:
 
     // https://wicg.github.io/scroll-to-text-fragment/#feature-detectability
     GC::Ref<FragmentDirective> fragment_directive();
-    Optional<Vector<HTML::TextDirective>> const& pending_text_directives() const { return m_pending_text_directives; }
+    // NB: The fragment directive whose text directives are pending, or the empty string where it holds none.
+    Optional<String> const& pending_text_directives() const { return m_pending_text_directives; }
     void clear_pending_text_directives();
+    GC::RootVector<GC::Ref<Range>> invoke_text_directives(String const& fragment_directive);
+
+    // NB: Callers outside LibWeb reach the focusing steps and the unfocusing steps through the document.
+    void run_focusing_steps(Node& new_focus_target, HTML::FocusTrigger = HTML::FocusTrigger::Other);
+    void run_unfocusing_steps(Node& old_focus_target);
+    bool selection_is_eligible_for_text_fragment_generation(Range const&) const;
+    Optional<URL::URL> generate_text_fragment_url(Range const&, URL::URL const& current_url);
     ReadonlySpan<GC::Ref<Range>> text_fragment_ranges() const { return m_text_fragment_ranges; }
     void dismiss_text_fragment_indication();
     bool pending_text_directive_scroll_allowed() const { return m_pending_text_directive_scroll_allowed; }
@@ -1015,7 +1020,9 @@ public:
     void increment_number_of_things_delaying_the_load_event(Badge<DocumentLoadEventDelayer>);
     void decrement_number_of_things_delaying_the_load_event(Badge<DocumentLoadEventDelayer>);
 
-    void set_html_parser_end_state(GC::Ptr<HTML::HTMLParserEndState>);
+    // The state of "the end", which Rust/src/html/the_end.rs keeps.
+    HTML::Parser::EndState const* html_parser_end_state() const { return m_html_parser_end_state; }
+    void set_html_parser_end_state(HTML::Parser::EndState const*);
     void schedule_html_parser_end_check();
     bool has_html_parser_end_state() const { return m_html_parser_end_state != nullptr; }
 
@@ -1171,6 +1178,9 @@ public:
 
     bool has_active_favicon() const { return !!m_active_favicon; }
     void check_favicon_after_loading_link_resource();
+    void set_fallback_svg_favicon(HTML::DecodedImageData&, URL::URL icon_url, CSS::PreferredColorScheme);
+    void clear_fallback_svg_favicon() { m_fallback_svg_favicon.clear(); }
+    void update_svg_favicon_for_color_scheme();
 
     void increment_throw_on_dynamic_markup_insertion_counter(Badge<HTML::HTMLParser>);
     void decrement_throw_on_dynamic_markup_insertion_counter(Badge<HTML::HTMLParser>);
@@ -1277,24 +1287,18 @@ public:
     GC::Ptr<NavigationTiming::PerformanceNavigationTiming> navigation_timing_entry() const { return m_navigation_timing_entry; }
     void set_navigation_timing_entry(GC::Ref<NavigationTiming::PerformanceNavigationTiming> entry) { m_navigation_timing_entry = entry; }
 
-    // https://w3c.github.io/editing/docs/execCommand/
-    enum class DispatchInputEvent {
-        No,
-        Yes,
-    };
-    WebIDL::ExceptionOr<bool> exec_command(Utf16FlyString const& command, bool show_ui, TrustedTypes::TrustedHTMLOrString const& value);
-
     // Whether the user changed the value of a text control or the content of an editing host in this document, which
     // they would lose if the document were unloaded without asking them.
-    bool had_user_edits() const { return m_had_user_edits; }
-    bool is_inside_script_edit_on_its_own() const { return m_inside_script_edit_on_its_own; }
+    bool had_user_edits() const { return m_document_core.extra_flags & RustFFI::DOCUMENT_EXTRA_HAD_USER_EDITS; }
+    bool is_inside_script_edit_on_its_own() const { return m_document_core.editing_flags & RustFFI::DOCUMENT_EDITING_INSIDE_SCRIPT_EDIT_ON_ITS_OWN; }
+    void set_inside_script_edit_on_its_own(bool value)
+    {
+        if (value)
+            m_document_core.editing_flags |= RustFFI::DOCUMENT_EDITING_INSIDE_SCRIPT_EDIT_ON_ITS_OWN;
+        else
+            m_document_core.editing_flags &= ~RustFFI::DOCUMENT_EDITING_INSIDE_SCRIPT_EDIT_ON_ITS_OWN;
+    }
     void did_make_user_edit();
-    WebIDL::ExceptionOr<bool> exec_command_internal(Utf16FlyString const& command, bool show_ui, Utf16View value, DispatchInputEvent, Optional<Utf16FlyString> const& user_input_type = {}, GC::Ptr<StaticRange> deletion_range = nullptr, GC::Ptr<DocumentFragment> pasted_fragment = nullptr);
-    WebIDL::ExceptionOr<bool> query_command_enabled(Utf16FlyString const& command);
-    WebIDL::ExceptionOr<bool> query_command_indeterm(Utf16FlyString const& command);
-    WebIDL::ExceptionOr<bool> query_command_state(Utf16FlyString const& command);
-    WebIDL::ExceptionOr<bool> query_command_supported(Utf16FlyString const& command);
-    WebIDL::ExceptionOr<Utf16String> query_command_value(Utf16FlyString const& command);
 
     // https://w3c.github.io/selection-api/#dfn-has-scheduled-selectionchange-event
     bool has_scheduled_selectionchange_event() const { return m_has_scheduled_selectionchange_event; }
@@ -1379,7 +1383,8 @@ public:
 
     void make_unsalvageable(Utf16View reason);
 
-    HTML::ListOfAvailableImages& list_of_available_images();
+    // https://html.spec.whatwg.org/multipage/images.html#list-of-available-images
+    DOM::RustFFI::AvailableImages const& list_of_available_images() const { return *m_list_of_available_images; }
 
     // https://html.spec.whatwg.org/multipage/links.html#map-of-preloaded-resources
     HashMap<HTML::PreloadKey, GC::Ref<HTML::PreloadEntry>>& map_of_preloaded_resources() { return m_map_of_preloaded_resources; }
@@ -1424,6 +1429,7 @@ public:
     struct TopOfTheDocument { };
     using IndicatedPart = Variant<Element*, GC::Ptr<Range>, TopOfTheDocument>;
     IndicatedPart determine_the_indicated_part();
+    void scroll_to_the_fragment(IndicatedPart const&, bool allow_text_directive_scroll = false);
     void update_text_fragment_indication_visibility(bool visible);
 
     u32 unload_counter() const { return m_unload_counter; }
@@ -1547,7 +1553,6 @@ public:
     void republish_svg_patterns_inheriting_from(Utf16FlyString const& id);
     void register_css_box_clip_path_referrer(Utf16FlyString const& id, Element&);
     void schedule_full_accumulated_visual_context_rebuild(Layout::RustFFI::VisualContextUpdateScope);
-    bool can_compute_client_rects_without_accumulated_visual_contexts_update(Layout::Node const&) const;
     void schedule_accumulated_visual_context_update(Layout::BegunRead const& read, Element&, AccumulatedVisualContextUpdateScope);
     void schedule_accumulated_visual_context_update(Layout::Node const&, AccumulatedVisualContextUpdateScope);
 
@@ -1590,7 +1595,7 @@ public:
     static bool is_named_element_with_name(Element const&, Utf16FlyString const&);
 
     void gather_active_resize_observations_at_depth(size_t depth, u64 rendering_update_serial);
-    [[nodiscard]] size_t broadcast_active_resize_observations(Layout::BegunRead const& read);
+    [[nodiscard]] size_t broadcast_active_resize_observations();
     [[nodiscard]] bool has_active_resize_observations();
     [[nodiscard]] bool has_skipped_resize_observations();
 
@@ -1770,39 +1775,10 @@ public:
 
     // The history of user editing actions in this document, created lazily by the first
     // recorded editing command.
-    GC::Ptr<Editing::EditingHistory> editing_history_if_exists() const { return m_editing_history; }
-    GC::Ref<Editing::EditingHistory> editing_history();
-
-    // https://w3c.github.io/editing/docs/execCommand/#default-single-line-container-name
-    Utf16FlyString const& default_single_line_container_name() const { return m_default_single_line_container_name; }
-    void set_default_single_line_container_name(Utf16FlyString const& name) { m_default_single_line_container_name = name; }
-
-    // https://w3c.github.io/editing/docs/execCommand/#css-styling-flag
-    bool css_styling_flag() const { return m_css_styling_flag; }
-    void set_css_styling_flag(bool flag) { m_css_styling_flag = flag; }
-
+    bool has_editing_history() const { return m_document_core.flags & RustFFI::DOCUMENT_HAS_EDITING_HISTORY; }
     // https://w3c.github.io/editing/docs/execCommand/#state-override
-    Optional<bool> command_state_override(Utf16FlyString const& command) const { return m_command_state_override.get(command); }
-    OrderedHashMap<Utf16FlyString, bool> const& command_state_overrides() const { return m_command_state_override; }
-    void set_command_state_override(Utf16FlyString const& command, bool state)
-    {
-        m_command_state_override.remove(command);
-        m_command_state_override.set(command, state);
-    }
-    void clear_command_state_override(Utf16FlyString const& command) { m_command_state_override.remove(command); }
-    void reset_command_state_overrides() { m_command_state_override.clear(); }
-
-    // https://w3c.github.io/editing/docs/execCommand/#value-override
-    Optional<Utf16View> command_value_override(Utf16FlyString const& command) const
-    {
-        auto value = m_command_value_override.get(command);
-        if (!value.has_value())
-            return {};
-        return value->utf16_view();
-    }
-    void set_command_value_override(Utf16FlyString const& command, Utf16View value);
-    void clear_command_value_override(Utf16FlyString const& command);
-    void reset_command_value_overrides() { m_command_value_override.clear(); }
+    bool has_command_overrides() const { return m_document_core.editing_flags & RustFFI::DOCUMENT_EDITING_HAS_COMMAND_OVERRIDES; }
+    bool is_running_editing_command_action() const { return m_document_core.editing_flags & RustFFI::DOCUMENT_EDITING_RUNNING_COMMAND_ACTION; }
 
     GC::Ptr<DOM::Document> container_document() const;
 
@@ -1821,6 +1797,10 @@ public:
 
     void add_render_blocking_element(GC::Ref<Element>);
     void remove_render_blocking_element(GC::Ref<Element>);
+
+    // AD-HOC: Whether a rendering update has rendered this document.
+    [[nodiscard]] bool has_been_rendered() const { return m_has_been_rendered; }
+    void set_has_been_rendered() { m_has_been_rendered = true; }
 
     // NB: libweb_rust keeps the fullscreen state of documents and elements, see Rust/src/dom/fullscreen.rs.
     // https://fullscreen.spec.whatwg.org/#run-the-fullscreen-steps
@@ -1912,7 +1892,7 @@ protected:
     }
 
 private:
-    bool script_edits_for_the_user() const;
+    void for_each_viewport_client(Function<void(ViewportClient&)> const&);
 
     void set_the_frozen_base_url(HTML::HTMLBaseElement const&, URL::URL const& old_base_url);
 
@@ -1936,6 +1916,7 @@ private:
     [[nodiscard]] GeometryReadConcern pending_work_concerns(Layout::BegunRead const&) const;
     [[nodiscard]] GeometryReadConcern geometry_read_concerns(Layout::BegunRead const&) const;
     [[nodiscard]] bool settle_geometry_read_by_deferring_pending_style(Layout::BegunRead const&, GeometryReadConcern);
+    [[nodiscard]] bool pending_tree_build_may_reconcile_stale_list_above(ReadonlySpan<u32> inherited_from) const;
     [[nodiscard]] LayoutForGeometryRead prepare_geometry_read(Element const&, Layout::BegunRead const&);
     [[nodiscard]] Layout::NodeWithStyle const* committed_box_of_element(Element const&, UpdateLayoutReason, Layout::BegunRead const&, Vector<u32, 32>& inherited_from, Vector<u32, 32>& laid_out_in);
 
@@ -2045,6 +2026,12 @@ private:
     GC::Ptr<CSS::FontComputer> m_font_computer;
     GC::Ptr<CSS::StyleSheetList> m_style_sheets;
     GC::Ptr<Node> m_active_favicon;
+    struct FallbackSVGFavicon {
+        GC::Ref<HTML::DecodedImageData> image;
+        URL::URL url;
+        CSS::PreferredColorScheme color_scheme;
+    };
+    Optional<FallbackSVGFavicon> m_fallback_svg_favicon;
     GC::Ptr<HTML::BrowsingContext> m_browsing_context;
     URL::URL m_url;
     mutable Optional<String> m_serialized_url;
@@ -2195,7 +2182,7 @@ private:
 
     GC::Ptr<DOMImplementation> m_implementation;
     GC::Ptr<FragmentDirective> m_fragment_directive;
-    Optional<Vector<HTML::TextDirective>> m_pending_text_directives;
+    Optional<String> m_pending_text_directives;
     Vector<GC::Ref<Range>> m_text_fragment_ranges;
     bool m_pending_text_directive_scroll_allowed { false };
     bool m_text_fragment_parser_progress_search_pending { false };
@@ -2231,7 +2218,7 @@ private:
     GC::Ptr<HTML::History> m_history;
 
     size_t m_number_of_things_delaying_the_load_event { 0 };
-    GC::Ptr<HTML::HTMLParserEndState> m_html_parser_end_state;
+    HTML::Parser::EndState const* m_html_parser_end_state { nullptr };
 
     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#concept-document-salvageable
     bool m_salvageable { true };
@@ -2374,7 +2361,6 @@ private:
     GC::Ptr<NavigationTiming::PerformanceNavigationTiming> m_navigation_timing_entry;
 
     // https://w3c.github.io/selection-api/#dfn-selection
-    GC::Ptr<Selection::Selection> m_selection;
 
     // https://html.spec.whatwg.org/multipage/interaction.html#fip-active-match
     GC::Ptr<Range> m_find_in_page_active_match;
@@ -2389,10 +2375,7 @@ private:
     u64 m_custom_highlight_states_row_generation { 0 };
     Utf16String m_find_in_page_active_match_text;
     Vector<GC::Ref<Range>> m_find_in_page_highlighted_matches;
-    OwnPtr<Editing::SpellingMarkers> m_spelling_markers;
-    OwnPtr<Editing::SpellCheckController> m_spell_check_controller;
     OwnPtr<Translation::DocumentTranslator> m_document_translator;
-    OwnPtr<Editing::WritingSuggestionController> m_writing_suggestion_controller;
     Vector<Utf16String> m_find_in_page_highlighted_match_texts;
     u64 m_find_in_page_highlighted_matches_dom_tree_version { 0 };
     u64 m_find_in_page_highlighted_matches_character_data_version { 0 };
@@ -2406,6 +2389,7 @@ private:
     // starting to need an update.
     u64 m_highlight_style_observability_dom_tree_version { 0 };
     HighlightStyleObservability& highlight_style_observability(CSS::PseudoElement);
+    HighlightStyleObservability const& highlight_style_observability(CSS::PseudoElement) const;
     void mark_highlight_styles_for_dom_tree_changes();
     void update_highlight_style_observability(CSS::PseudoElement);
     bool custom_highlight_static_ranges_may_have_changed() const;
@@ -2420,7 +2404,8 @@ private:
     URL::URL m_frozen_base_url;
 
     // https://html.spec.whatwg.org/multipage/images.html#list-of-available-images
-    GC::Ptr<HTML::ListOfAvailableImages> m_list_of_available_images;
+    // NB: libweb_rust keeps the list, which the document owns.
+    DOM::RustFFI::AvailableImages* m_list_of_available_images { nullptr };
 
     // https://html.spec.whatwg.org/multipage/links.html#map-of-preloaded-resources
     // FIXME: Entries leak until document destruction if a <link rel=preload> is never consumed.
@@ -2615,26 +2600,6 @@ private:
     GC::Ref<EditingHostManager> m_editing_host_manager;
     bool m_is_input_method_composing { false };
 
-    GC::Ptr<Editing::EditingHistory> m_editing_history;
-
-    bool m_inside_exec_command { false };
-    bool m_inside_script_edit_on_its_own { false };
-    bool m_had_user_edits { false };
-    bool m_inside_clipboard_exec_command { false };
-    bool m_running_editing_command_action { false };
-
-    // https://w3c.github.io/editing/docs/execCommand/#default-single-line-container-name
-    Utf16FlyString m_default_single_line_container_name { HTML::TagNames::div };
-
-    // https://w3c.github.io/editing/docs/execCommand/#css-styling-flag
-    bool m_css_styling_flag { false };
-
-    // https://w3c.github.io/editing/docs/execCommand/#state-override
-    OrderedHashMap<Utf16FlyString, bool> m_command_state_override;
-
-    // https://w3c.github.io/editing/docs/execCommand/#value-override
-    HashMap<Utf16FlyString, Utf16String> m_command_value_override;
-
     // https://html.spec.whatwg.org/multipage/webstorage.html#session-storage-holder
     // A Document object has an associated session storage holder, which is null or a Storage object. It is initially null.
     GC::Ptr<HTML::Storage> m_session_storage_holder;
@@ -2645,6 +2610,7 @@ private:
 
     // https://html.spec.whatwg.org/multipage/dom.html#render-blocking-element-set
     HashTable<GC::Ref<Element>> m_render_blocking_elements;
+    bool m_has_been_rendered { false };
 
     // https://drafts.csswg.org/css-view-transitions-1/#document-active-view-transition
     GC::Ptr<ViewTransition::ViewTransition> m_active_view_transition;

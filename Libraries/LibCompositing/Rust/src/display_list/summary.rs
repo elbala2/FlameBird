@@ -14,7 +14,6 @@ use super::nested_records::{for_each_nested_record_span, span_bytes};
 use super::storage::{ChunkIndexInList, ListPosition};
 use libgfx_rust::CompositingAndBlendingOperator;
 use libgfx_rust::filter::Filter;
-use libipc_rust::wire::{Decode, Encode};
 use std::collections::HashSet;
 
 /// A top-level record, by the index of its run among the runs of its list and its position in the list. In the summary
@@ -35,7 +34,7 @@ impl IndexedRecord {
 }
 
 /// Content that changes under the list's immutable commands. A record that draws it can be a layer of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiveContent {
     Canvas(CanvasId),
     VideoFrame(VideoSinkHandle),
@@ -213,7 +212,8 @@ fn note_referenced_ids(command_type: DisplayListCommandType, payload: &[u8], ids
         | T::Canvas2DClipPath
         | T::Canvas2DReset
         | T::Canvas2DClearCanvas
-        | T::Canvas2DPutImageFrame => {}
+        | T::Canvas2DPutImageFrame
+        | T::Canvas2DPutPixels => {}
     }
 }
 
@@ -417,7 +417,8 @@ fn destination_blend(command_type: DisplayListCommandType, payload: &[u8]) -> Op
         | T::Canvas2DClipPath
         | T::Canvas2DReset
         | T::Canvas2DClearCanvas
-        | T::Canvas2DPutImageFrame => None,
+        | T::Canvas2DPutImageFrame
+        | T::Canvas2DPutPixels => None,
     }
 }
 

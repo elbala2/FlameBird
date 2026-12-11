@@ -5,7 +5,6 @@
  */
 
 #include <LibGC/Heap.h>
-#include <LibJS/HostClassBuilder.h>
 #include <LibWeb/Bindings/RustEventTarget.h>
 #include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/DOM/AbortSignal.h>
@@ -13,7 +12,6 @@
 #include <LibWeb/DOM/IDLEventListener.h>
 #include <LibWeb/DOM/Utils.h>
 #include <LibWeb/HTML/RemoteWindow.h>
-#include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
@@ -171,9 +169,6 @@ void web_bindings_set_event_target_owner(RustEventTarget*, u16 interface_name, R
 void web_bindings_set_event_listener_list_changed_steps(RustEventTarget*, RustEventTarget::EventListenerListChanged);
 bool web_bindings_has_event_listener(DOM::EventTarget*, ReadonlyBytes type);
 bool web_bindings_has_event_listeners(DOM::EventTarget*);
-WebIDL::CallbackType* web_bindings_event_handler_attribute(RustEventTarget*, ReadonlyBytes name, DOM::UncompiledEventHandler*);
-void web_bindings_set_event_handler_attribute(RustEventTarget*, ReadonlyBytes name, JSObject* value);
-WebIDL::CallbackType* web_bindings_create_callback_with_context(JSObject* callable, HTML::EnvironmentSettingsObject* callback_context, bool returns_promise);
 void web_bindings_add_event_listener_without_options(DOM::EventTarget*, ReadonlyBytes type, WebIDL::CallbackType*);
 void web_bindings_remove_event_listener_without_options(DOM::EventTarget*, ReadonlyBytes type, WebIDL::CallbackType*);
 DOM::Event* web_bindings_create_event(ReadonlyBytes type, bool bubbles, bool cancelable, bool composed, HighResolutionTime::DOMHighResTimeStamp time_stamp);
@@ -183,20 +178,8 @@ RustUIEvent* web_bindings_create_rust_ui_event(FlatPtr type, bool bubbles, bool 
 void web_bindings_set_ui_event_owner(RustUIEvent*, u16 interface_name, RustInterfaceCell* owner, RustUIEvent::Which);
 void web_bindings_ui_event_set_view(RustUIEvent*, HTML::WindowProxy* view);
 void web_bindings_ui_event_set_view_and_detail(RustUIEvent*, HTML::WindowProxy* view, i32 detail);
-void web_bindings_event_set_target(DOM::Event*, DOM::EventTarget* target);
-DOM::EventTarget* web_bindings_event_related_target(DOM::Event*);
-void web_bindings_event_set_related_target(DOM::Event*, Wrappable* related_target);
-void web_bindings_event_set_is_trusted(DOM::Event*, bool is_trusted);
-void web_bindings_event_stop_immediate_propagation(DOM::Event*);
 bool web_bindings_dispatch_event(DOM::EventTarget*, DOM::Event*);
 bool web_bindings_dispatch_event_with_legacy_output_did_listeners_throw_flag(DOM::EventTarget*, DOM::Event*);
-bool web_bindings_event_canceled(DOM::Event*);
-void web_bindings_event_set_canceled(DOM::Event*);
-bool web_bindings_event_dispatched(DOM::Event*);
-FlatPtr web_bindings_event_type(DOM::Event const*);
-bool web_bindings_event_is_trusted(DOM::Event const*);
-double web_bindings_event_time_stamp(DOM::Event const*);
-bool web_bindings_event_cancelable(DOM::Event const*);
 void web_bindings_initialize_event(RustEvent*, FlatPtr type, bool bubbles, bool cancelable);
 DOM::EventTarget* web_bindings_event_retarget_against_current_target(DOM::Event*, DOM::EventTarget* object);
 }
@@ -224,24 +207,6 @@ bool web_bindings_has_event_listener(DOM::EventTarget* event_target, ReadonlyByt
 bool web_bindings_has_event_listeners(DOM::EventTarget* event_target)
 {
     return event_target->has_event_listeners();
-}
-
-// https://html.spec.whatwg.org/multipage/webappapis.html#event-handler-idl-attributes
-// NB: The Rust bindings get the current value of an event handler that this writes to uncompiled_handler.
-WebIDL::CallbackType* web_bindings_event_handler_attribute(RustEventTarget* event_target, ReadonlyBytes name, DOM::UncompiledEventHandler* uncompiled_handler)
-{
-    return event_target->event_handler_attribute(Utf16FlyString::from_utf8_without_validation(name), *uncompiled_handler);
-}
-
-// https://html.spec.whatwg.org/multipage/webappapis.html#event-handler-idl-attributes
-// NB: The Rust bindings pass the value converted to an EventHandler as its object, or null. EventHandler is
-//     [LegacyTreatNonObjectAsNull], so a value that is not an object sets the handler to null.
-void web_bindings_set_event_handler_attribute(RustEventTarget* event_target, ReadonlyBytes name, JSObject* value)
-{
-    GC::Ptr<WebIDL::CallbackType> callback;
-    if (value)
-        callback = web_bindings_create_callback_with_context(value, &HTML::incumbent_settings_object(), false);
-    event_target->set_event_handler_attribute(Utf16FlyString::from_utf8_without_validation(name), callback);
 }
 
 void web_bindings_add_event_listener_without_options(DOM::EventTarget* target, ReadonlyBytes type, WebIDL::CallbackType* callback)
@@ -300,31 +265,6 @@ void web_bindings_ui_event_set_view_and_detail(RustUIEvent* event, HTML::WindowP
     event->set_detail(detail);
 }
 
-void web_bindings_event_set_target(DOM::Event* event, DOM::EventTarget* target)
-{
-    event->set_target(target);
-}
-
-DOM::EventTarget* web_bindings_event_related_target(DOM::Event* event)
-{
-    return event->related_target().ptr();
-}
-
-void web_bindings_event_set_related_target(DOM::Event* event, Wrappable* related_target)
-{
-    event->set_related_target(related_target ? as_if<DOM::EventTarget>(*related_target) : nullptr);
-}
-
-void web_bindings_event_set_is_trusted(DOM::Event* event, bool is_trusted)
-{
-    event->set_is_trusted(is_trusted);
-}
-
-void web_bindings_event_stop_immediate_propagation(DOM::Event* event)
-{
-    event->stop_immediate_propagation();
-}
-
 bool web_bindings_dispatch_event(DOM::EventTarget* target, DOM::Event* event)
 {
     return target->dispatch_event(*event);
@@ -335,41 +275,6 @@ bool web_bindings_dispatch_event_with_legacy_output_did_listeners_throw_flag(DOM
     bool legacy_output_did_listeners_throw_flag = false;
     DOM::EventDispatcher::dispatch(*target, *event, false, legacy_output_did_listeners_throw_flag);
     return legacy_output_did_listeners_throw_flag;
-}
-
-bool web_bindings_event_canceled(DOM::Event* event)
-{
-    return event->cancelled();
-}
-
-void web_bindings_event_set_canceled(DOM::Event* event)
-{
-    event->set_cancelled(true);
-}
-
-bool web_bindings_event_dispatched(DOM::Event* event)
-{
-    return event->dispatched();
-}
-
-FlatPtr web_bindings_event_type(DOM::Event const* event)
-{
-    return event->type().raw_identity();
-}
-
-bool web_bindings_event_is_trusted(DOM::Event const* event)
-{
-    return event->is_trusted();
-}
-
-double web_bindings_event_time_stamp(DOM::Event const* event)
-{
-    return event->time_stamp();
-}
-
-bool web_bindings_event_cancelable(DOM::Event const* event)
-{
-    return event->cancelable();
 }
 
 void web_bindings_initialize_event(RustEvent* event, FlatPtr type, bool bubbles, bool cancelable)

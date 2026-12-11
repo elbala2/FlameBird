@@ -21,7 +21,8 @@ use crate::bindings::conversions::{ToJs, UsvString};
 use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate, implementation_if, implementation_of};
 use crate::bindings::iterable::{IterationKind, PairIterable};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::{Exception, WebIdlResult};
 use crate::css::style_property_map::StylePropertyMap;
 
 unsafe extern "C" {
@@ -123,7 +124,7 @@ impl PairIterable for StylePropertyMapReadOnly {
     type Target = Gc<EmbedderCell<ValuePairs>>;
 
     /// INTEROP: Snapshot the entry list when iteration starts, matching Chrome and Safari.
-    fn iteration_target(cx: &CallContext, wrapper: Gc<Object>, kind: IterationKind) -> Self::Target {
+    fn iteration_target(cx: &BrandedCallContext<'_>, wrapper: Gc<Object>, kind: IterationKind) -> Self::Target {
         let pairs = if let Some(map) = implementation_if::<StylePropertyMap>(wrapper) {
             map.parent().value_pairs(cx, kind)
         } else {
@@ -245,7 +246,11 @@ impl StylePropertyMapReadOnly {
     }
 
     // https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-get
-    pub(crate) fn get(&self, cx: &mut CallContext, property: UsvString) -> WebIdlResult<Option<AnyCSSStyleValue>> {
+    pub(crate) fn get(
+        &self,
+        cx: &BrandedCallContext<'_>,
+        property: UsvString,
+    ) -> WebIdlResult<Option<AnyCSSStyleValue>> {
         // The get(property) method, when called on a StylePropertyMapReadOnly this, must perform the following steps:
 
         // 1. If property is not a custom property name string, set property to property ASCII lowercased.
@@ -262,7 +267,7 @@ impl StylePropertyMapReadOnly {
     // https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-getall
     pub(crate) fn get_all<'vm>(
         &self,
-        cx: &mut CallContext<'vm>,
+        cx: &BrandedCallContext<'vm>,
         property: UsvString,
     ) -> WebIdlResult<MarkedVec<'vm, AnyCSSStyleValue>> {
         // The getAll(property) method, when called on a StylePropertyMap this, must perform the following steps:
@@ -279,7 +284,7 @@ impl StylePropertyMapReadOnly {
     }
 
     // https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-has
-    pub(crate) fn has(&self, _: &mut CallContext, property: UsvString) -> WebIdlResult<bool> {
+    pub(crate) fn has(&self, _: &BrandedCallContext<'_>, property: UsvString) -> WebIdlResult<bool> {
         // The has(property) method, when called on a StylePropertyMapReadOnly this, must perform the following steps:
 
         // 1. If property is not a custom property name string, set property to property ASCII lowercased.
@@ -294,7 +299,7 @@ impl StylePropertyMapReadOnly {
     }
 
     // https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-size
-    pub(crate) fn size(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn size(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         // The size attribute, on getting from a StylePropertyMapReadOnly this, must perform the following steps:
 
         // 1. Return the size of the value of this’s [[declarations]] internal slot.
@@ -343,7 +348,7 @@ impl StylePropertyMapReadOnly {
     }
 
     // https://drafts.css-houdini.org/css-typed-om-1/#stylepropertymapreadonly
-    fn value_pairs<'vm>(&self, cx: &CallContext<'vm>, kind: IterationKind) -> MarkedValuePairs<'vm> {
+    fn value_pairs<'vm>(&self, cx: &BrandedCallContext<'vm>, kind: IterationKind) -> MarkedValuePairs<'vm> {
         // The value pairs to iterate over for a StylePropertyMapReadOnly object this are obtained as follows:
         // 1. Let declarations be this’s [[declarations]] slot.
         // 2. Let value pairs be an empty list.
@@ -351,7 +356,9 @@ impl StylePropertyMapReadOnly {
 
         // 3. For each prop → value in declarations:
         for name in self.property_names() {
-            let key = name.clone().to_js(cx).expect("a string converts to a JS value");
+            let key = cx
+                .with_brand(|cx| name.clone().to_js(cx))
+                .expect("a string converts to a JS value");
             value_pairs.push(key);
 
             // NB: An iteration over the keys does not read the values.
@@ -370,7 +377,10 @@ impl StylePropertyMapReadOnly {
             // 3. Append prop/objects to value pairs.
             let wrappers = MarkedVec::with_capacity(cx.vm(), objects.len());
             for object in objects.values().iter() {
-                wrappers.push(object.to_js(cx).expect("an object converts to a JS value"));
+                wrappers.push(
+                    cx.with_brand(|cx| object.to_js(cx))
+                        .expect("an object converts to a JS value"),
+                );
             }
             let array = Array::create_from_list(cx.vm(), cx.realm(), &wrappers);
             value_pairs.push(Value::from_object(array.upcast::<Object>()));

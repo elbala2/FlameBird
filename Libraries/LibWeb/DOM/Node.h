@@ -243,8 +243,7 @@ public:
     bool may_be_editable_or_editing_host() const;
     GC::Ptr<Node> editing_host();
 
-    bool has_spelling_markers() const { return m_core.cpp_flags.has_spelling_markers; }
-    void set_has_spelling_markers(Badge<Editing::SpellingMarkers>, bool value) { m_core.cpp_flags.has_spelling_markers = value; }
+    bool has_spelling_markers() const { return m_core.flags & RustFFI::NODE_HAS_SPELLING_MARKERS; }
     CSS::UserSelect user_select_used_value() const;
 
     bool in_editable_subtree() const { return m_core.flags & RustFFI::NODE_IN_EDITABLE_SUBTREE; }
@@ -502,7 +501,6 @@ public:
 
     // https://dom.spec.whatwg.org/#concept-tree-host-including-inclusive-ancestor
     // NB: libweb_rust runs the algorithm, see Rust/src/dom/tree.rs.
-    bool is_host_including_inclusive_ancestor_of(Node const& other) const { return RustFFI::rust_dom_is_host_including_inclusive_ancestor_of(this, &other); }
 
     bool is_scripting_enabled() const;
     bool is_scripting_disabled() const;
@@ -580,7 +578,6 @@ public:
     Optional<Utf16String> locate_a_namespace(Optional<Utf16View> prefix) const;
     Optional<Utf16String> lookup_namespace_uri(Optional<Utf16View> prefix) const;
     bool is_default_namespace(Optional<Utf16View> namespace_) const;
-    Vector<Utf16FlyString> get_in_scope_prefixes() const;
 
     bool is_inert() const;
 

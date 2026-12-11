@@ -31,7 +31,6 @@
 #include <LibWeb/HTML/HTMLImageElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
 #include <LibWeb/HTML/HTMLVideoElement.h>
-#include <LibWeb/HTML/ImageRequest.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
 #include <LibWeb/Layout/Box.h>
@@ -58,7 +57,6 @@
 #include <LibWeb/SVG/SVGClipPathElement.h>
 #include <LibWeb/SVG/SVGDecodedImageData.h>
 #include <LibWeb/SVG/SVGFilterElement.h>
-#include <LibWeb/SVG/SVGGradientElement.h>
 #include <LibWeb/SVG/SVGGraphicsElement.h>
 #include <LibWeb/SVG/SVGImageElement.h>
 #include <LibWeb/SVG/SVGMaskElement.h>
@@ -217,8 +215,9 @@ void register_geometry_host(Layout::NodeArena& arena)
             VERIFY(layout_node);
             // NB: The compositor keeps the box in the same scroll range as it takes in the frame of this layout, from
             //     wherever the user has scrolled it since. A jump to the offset this thread knows would take that
-            //     scroll back.
-            (void)set_scroll_offset(*layout_node, offset, CompositorScrollRequest::None); },
+            //     scroll back. But a later layout can widen the range again before any frame has this one's in it, and
+            //     the compositor then never clamps the box, so it reports where it keeps the box instead.
+            (void)set_scroll_offset(*layout_node, offset, CompositorScrollRequest::OffsetReport); },
     };
     Layout::RustFFI::document_host_set_geometry_host(arena.host(), callbacks);
 }
@@ -385,8 +384,8 @@ static void dump_layout_tree(Layout::Node const& root, size_t initial_indent, bo
             auto const* image_element = as_if<HTML::HTMLImageElement>(node_identity_of(node).resolve(*static_cast<DOM::Document*>(document)).ptr());
             if (!image_element)
                 return nullptr;
-            auto const* svg_image_data = as_if<SVG::SVGDecodedImageData>(image_element->current_request().image_data().ptr());
-            if (!svg_image_data)
+            auto svg_image_data = image_element->decoded_image_data();
+            if (!svg_image_data || !svg_image_data->is_vector())
                 return nullptr;
             // The image's tree is the dump's own read of its document's render state.
             Layout::ForcedReadScope read { svg_image_data->svg_document() };
@@ -432,14 +431,10 @@ static Layout::RustFFI::FfiRecordingPublishCallbacks recording_publish_callbacks
             } else if (auto const* observer = layer_image_observer(*layout_node, request->list, request->computed_index)) {
                 decoded_image_data = observer->decoded_image_data();
             }
-            auto const* svg_image_data = as_if<SVG::SVGDecodedImageData>(decoded_image_data.ptr());
-            if (!svg_image_data)
+            if (!decoded_image_data || !decoded_image_data->is_vector())
                 return nullptr;
             VectorImageKey key { { request->css_width, request->css_height }, request->raster_scale, static_cast<CSS::PreferredColorScheme>(request->color_scheme) };
-            auto const* host = svg_image_data->render_at_scale(key);
-            if (host && request->classifies_for_force_dark)
-                svg_image_data->classify_for_force_dark(key);
-            return host;
+            return decoded_image_data->render_at_scale(key, request->classifies_for_force_dark ? HTML::DecodedImageData::ClassifiesForForceDark::Yes : HTML::DecodedImageData::ClassifiesForForceDark::No);
         },
     };
 }

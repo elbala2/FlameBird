@@ -18,15 +18,17 @@ use core::ptr::NonNull;
 use ak::{Utf16FlyString, Utf16String};
 use libcompositing_rust::ipc_types::Web_UIEvents_KeyCode as KeyCode;
 use libjs_rust::api::{Trace, Vm};
+use libweb_rust::dom::bindings::produces_keypress;
 
 use super::event_modifier::EventModifierInit;
 use super::ui_event::UIEventInit;
+use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::CppInterface;
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::event_target::{CppEvent, UIEventKind};
 use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate};
 use crate::bindings::lent_string::LentUtf16FlyString;
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::dom::event::EventInit;
 
 unsafe extern "C" {
@@ -65,17 +67,6 @@ pub(crate) struct KeyboardEventInit {
 /// Whether the code point is in the "Other, Control" ("Cc") General Category, which never changes.
 fn has_control_general_category(code_point: u32) -> bool {
     code_point <= 0x1f || (0x7f..=0x9f).contains(&code_point)
-}
-
-fn is_unicode_surrogate(code_point: u32) -> bool {
-    (0xd800..=0xdfff).contains(&code_point)
-}
-
-/// Whether a key event with the code point produces a keypress event.
-fn produces_keypress(code_point: u32) -> bool {
-    code_point < FIRST_SUPPLEMENTARY_PLANE_CODE_POINT
-        && !is_unicode_surrogate(code_point)
-        && !has_control_general_category(code_point)
 }
 
 /// The string of the one code point.
@@ -607,7 +598,7 @@ impl KeyboardEvent {
     }
 
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         r#type: Utf16String,
         event_init_dict: KeyboardEventInit,
     ) -> WebIdlResult<Ref<Self>> {
@@ -652,62 +643,62 @@ impl KeyboardEvent {
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-key
-    pub(crate) fn key(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn key(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.key.borrow().clone())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-code
-    pub(crate) fn code(&self, _: &mut CallContext) -> WebIdlResult<Utf16FlyString> {
+    pub(crate) fn code(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16FlyString> {
         Ok(self.code.clone())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-location
-    pub(crate) fn location(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn location(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(self.location.get())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-ctrlkey
-    pub(crate) fn ctrl_key(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn ctrl_key(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.ctrl_key.get())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-shiftkey
-    pub(crate) fn shift_key(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn shift_key(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.shift_key.get())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-altkey
-    pub(crate) fn alt_key(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn alt_key(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.alt_key.get())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-metakey
-    pub(crate) fn meta_key(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn meta_key(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.meta_key.get())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-repeat
-    pub(crate) fn repeat(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn repeat(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.repeat)
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-iscomposing
-    pub(crate) fn is_composing(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn is_composing(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.is_composing.get())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-charcode
-    pub(crate) fn char_code(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn char_code(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(self.char_code)
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-keycode
-    pub(crate) fn key_code(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn key_code(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(self.key_code.get())
     }
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-getmodifierstate
-    pub(crate) fn get_modifier_state(&self, _: &mut CallContext, key_arg: Utf16String) -> WebIdlResult<bool> {
+    pub(crate) fn get_modifier_state(&self, _: &BrandedCallContext<'_>, key_arg: Utf16String) -> WebIdlResult<bool> {
         let modifiers = &self.other_modifiers;
         Ok(if key_arg == "Control" {
             self.ctrl_key.get()
@@ -746,7 +737,7 @@ impl KeyboardEvent {
     #[allow(clippy::too_many_arguments, reason = "the arguments of the operation")]
     pub(crate) fn init_keyboard_event(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         type_arg: Utf16String,
         bubbles_arg: bool,
         cancelable_arg: bool,
@@ -897,10 +888,4 @@ pub(crate) extern "C" fn web_ui_events_keyboard_event_set_key_code(event: &Inter
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_ui_events_keyboard_event_set_is_composing(event: &InterfaceCell, is_composing: bool) {
     event.implementation::<KeyboardEvent>().is_composing.set(is_composing);
-}
-
-/// Whether a key event with the code point produces a keypress event.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_ui_events_produces_keypress(code_point: u32) -> bool {
-    produces_keypress(code_point)
 }

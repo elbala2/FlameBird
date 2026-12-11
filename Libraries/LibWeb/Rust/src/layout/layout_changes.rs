@@ -8,7 +8,7 @@
 //! a node by its slot or its identity and queues the change on the document's host; it does not reach the arena.
 
 use super::LayoutNodeArena;
-use super::math_formatting_context::FfiMathAttributeFacts;
+use super::math_formatting_context::MathAttributeFacts;
 use super::node_data::{NodeFlag, NodeSlotId};
 use super::svg_formatting_context::{FfiFloatPoint, FfiSvgAttributeFacts, FfiSvgTextPosition};
 use super::tree_mutation::{HostCalls, HostWorkDue, OwedHostWork};
@@ -41,6 +41,8 @@ pub(crate) enum LayoutChange {
     RelayoutUsersOfFontLists {
         font_lists: Box<[u64]>,
     },
+    /// See [`LayoutNodeArena::mark_boxes_with_position_options_for_layout`].
+    RelayoutBoxesWithPositionOptions,
     /// The box takes `marks`.
     MarkBox {
         target: super::tree_update_marks::MarkedBox,
@@ -102,7 +104,7 @@ pub(crate) enum LayoutChange {
     /// The parsed MathML attributes a MathML element published, which its layout reads.
     MathAttributeFacts {
         element: StyleNodeID,
-        facts: Box<FfiMathAttributeFacts>,
+        facts: Box<MathAttributeFacts>,
     },
     /// The resources an SVG graphics element's style names: its mask, clip path, fill and stroke.
     SvgStyleReferences {
@@ -203,6 +205,7 @@ impl LayoutChange {
             | Self::RelayoutElementAfterStyleChange { .. }
             | Self::SetNeedsFullLayoutTreeUpdate
             | Self::RelayoutUsersOfFontLists { .. }
+            | Self::RelayoutBoxesWithPositionOptions
             | Self::MarkBox { .. }
             | Self::ApplyLayoutTreeUpdateMark { .. }
             | Self::RecordPartialRelayoutEscape
@@ -278,6 +281,7 @@ impl LayoutChange {
             Self::ForceParallelLayout => arena.force_parallel_layout(),
             Self::VerifyReusedLayouts => arena.verify_reused_layouts(),
             Self::RelayoutUsersOfFontLists { font_lists } => arena.relayout_users_of_font_lists(&font_lists),
+            Self::RelayoutBoxesWithPositionOptions => arena.mark_boxes_with_position_options_for_layout(),
             Self::MarkBox { target, marks } => marks.apply(arena, target),
             Self::ApplyLayoutTreeUpdateMark { node, mark } => arena.apply_layout_tree_update_mark(node, mark),
             Self::RecordPartialRelayoutEscape => arena.record_partial_relayout_escape(),
@@ -700,24 +704,20 @@ pub extern "C" fn render_state_set_identity_in_focused_text_control(host: &Docum
     queue(host, LayoutChange::SetIdentityInFocusedTextControl { node, value });
 }
 
-/// Publishes what the SVG element `element` names parses to. A `<polyline>` or `<polygon>` passes its `points` list
-/// beside the facts, and a text positioning element passes its length lists.
-#[unsafe(no_mangle)]
-pub extern "C" fn render_state_set_svg_attribute_facts(
+/// Publishes what the attributes of the SVG element `element` parse to, with the points of a `<polyline>` or
+/// `<polygon>` and the length lists of a text positioning element beside them.
+pub(crate) fn set_svg_attribute_facts(
     host: &DocumentHost,
-    element: u32,
+    element: StyleNodeID,
     facts: FfiSvgAttributeFacts,
-    points: ak::Span<'_, FfiFloatPoint>,
-    text_positions: ak::Span<'_, FfiSvgTextPosition>,
+    points: Box<[FfiFloatPoint]>,
+    text_positions: Box<[FfiSvgTextPosition]>,
 ) {
-    let Some(element) = StyleNodeID::from_raw(element) else {
-        return;
-    };
     let change = LayoutChange::SvgAttributeFacts {
         element,
         facts: Box::new(facts),
-        points: points.as_slice().into(),
-        text_positions: text_positions.as_slice().into(),
+        points,
+        text_positions,
     };
     queue(host, change);
 }
@@ -762,16 +762,8 @@ pub extern "C" fn render_state_set_pseudo_element_clip_path_references(
     queue(host, change);
 }
 
-/// Publishes the MathML attributes an element parsed, which the layout of its box reads.
-#[unsafe(no_mangle)]
-pub extern "C" fn render_state_set_math_attribute_facts(
-    host: &DocumentHost,
-    element: u32,
-    facts: FfiMathAttributeFacts,
-) {
-    let Some(element) = StyleNodeID::from_raw(element) else {
-        return;
-    };
+/// Publishes the MathML attributes of `element`, which the layout of its box reads.
+pub(crate) fn set_math_attribute_facts(host: &DocumentHost, element: StyleNodeID, facts: MathAttributeFacts) {
     queue(
         host,
         LayoutChange::MathAttributeFacts {

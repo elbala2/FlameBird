@@ -16,7 +16,6 @@ use libjs_rust::api::{
     utf16_formatted, wrappable_of,
 };
 
-use crate::bindings::CallContext;
 use crate::bindings::conversions::UsvString;
 use crate::bindings::cpp_cell::vm_of_cell;
 use crate::bindings::environment_settings_object::{CppEnvironmentSettingsObject, settings_object_of_realm};
@@ -24,6 +23,7 @@ use crate::bindings::event_target::{CppEventTarget, current_high_resolution_time
 use crate::bindings::global_object::is_dedicated_worker_global_scope;
 use crate::bindings::interface::{Ref, wrap};
 use crate::bindings::lent_string::LentUtf16String;
+use crate::bindings::world::with_call_context;
 use crate::dom::event::EventInit;
 use crate::html::error_event::{ErrorEvent, ErrorEventInit};
 use crate::html::module_loading::web_html_script_settings_object;
@@ -84,7 +84,7 @@ impl ErrorInformation {
             filename: UsvString::from_utf16_string(&self.filename),
             lineno: self.lineno,
             colno: self.colno,
-            error: Some(self.error),
+            error: Some(self.error.into()),
         };
         ErrorEvent::create(
             vm,
@@ -372,6 +372,10 @@ pub(crate) fn report_an_exception(
         //    error at global, using ErrorEvent, with the cancelable attribute initialized to true, and
         //    additional attributes initialized according to errorInfo.
         let event = error_info.create_error_event(vm, realm, "error", true);
+        // NB: The global is that of the realm of the script whose exception this is, and the event is dispatched only
+        //     to the listeners of the wrapper world of that realm: script of another world must not see what that
+        //     script threw, nor where.
+        event.set_for_world_of(realm);
         // SAFETY: LibWeb returns the live EventTarget of the global object.
         not_handled = unsafe { CppEventTarget::from_raw(event_target) }.dispatch_event(event.event());
 
@@ -498,7 +502,7 @@ pub unsafe extern "C" fn web_html_fire_worker_error_event(
     // 3. If notHandled is true, then report exception for workerObject's relevant global object with omitError set
     //    to true.
     if not_handled {
-        let wrapped_error = Value::from_object(wrap(&CallContext::new(vm, realm), event));
+        let wrapped_error = Value::from_object(with_call_context(vm, realm, |cx| wrap(cx, event)));
         error_info.error = wrapped_error;
         report_an_exception(
             vm,

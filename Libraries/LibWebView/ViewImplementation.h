@@ -48,6 +48,7 @@
 #include <LibWebCommon/HTML/ActivateTab.h>
 #include <LibWebCommon/HTML/ColorPickerUpdateState.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
+#include <LibWebCommon/HTML/FaviconChangeCause.h>
 #include <LibWebCommon/HTML/FileFilter.h>
 #include <LibWebCommon/HTML/HistoryOperation.h>
 #include <LibWebCommon/HTML/MuteState.h>
@@ -233,7 +234,7 @@ public:
     void set_title(Badge<WebContentPage>, Utf16String title) { set_title(move(title)); }
     Utf16String const& title() const { return m_title; }
 
-    void set_favicon(Badge<WebContentPage>, Optional<Gfx::Bitmap const&> favicon) { set_favicon(favicon); }
+    void set_favicon(Badge<WebContentPage>, Gfx::Bitmap const& favicon, Optional<URL::URL const&> icon_url, Web::HTML::FaviconChangeCause cause) { set_favicon(favicon, icon_url, cause); }
 
     String const& handle() const { return m_window_handle; }
 
@@ -612,6 +613,8 @@ public:
     // position for placing IME overlays.
     struct InputMethodState {
         bool is_enabled { false };
+        // The focused field holds sensitive data, such as a password.
+        bool is_sensitive { false };
         i32 cursor_position { 0 };
         i32 anchor_position { 0 };
         Utf16String text_before_cursor;
@@ -698,7 +701,7 @@ public:
     void take_and_save_screenshot(ScreenshotType);
     void save_screenshot(Gfx::Bitmap const&);
     NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
-    virtual void did_receive_screenshot(Badge<WebContentPage>, Gfx::ShareableBitmap const&);
+    virtual void did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const&);
 
     NonnullRefPtr<Core::Promise<String>> request_internal_page_info(PageInfoType);
     void did_receive_internal_page_info(Badge<WebContentPage>, PageInfoType, Optional<Core::AnonymousBuffer> const&);
@@ -738,7 +741,7 @@ public:
     Function<void()> on_top_level_navigation_commit;
     Function<void()> on_browser_history_traversal_complete;
     Function<void(DictionaryLookup const&, Gfx::IntPoint)> on_request_dictionary_lookup;
-    Function<void(Optional<Gfx::Bitmap const&>)> on_favicon_change;
+    Function<void(Optional<Gfx::Bitmap const&>, Optional<URL::URL const&> icon_url)> on_favicon_change;
     Function<void(Gfx::Cursor const&)> on_cursor_change;
     Function<void()> on_input_method_state_change;
     Function<void(ByteString const&)> on_enter_tooltip_area;
@@ -905,6 +908,10 @@ public:
     virtual Gfx::IntPoint to_widget_position(Gfx::IntPoint content_position) const = 0;
 
 protected:
+    // Asks the Compositor for a screenshot that the page is then sent the request for, and that did_receive_screenshot()
+    // is called with.
+    Compositing::ScreenshotRequestId request_screenshot_of_page();
+
     virtual void did_request_context_menu(ContextMenuRequest) { }
     virtual void did_make_link_to_highlight(Optional<URL::URL>) { }
 
@@ -948,7 +955,7 @@ protected:
     void cancel_paste_confirmation();
     void answer_paste_confirmation_if_ready_for_testing();
     void set_title(Utf16String);
-    void set_favicon(Optional<Gfx::Bitmap const&>);
+    void set_favicon(Optional<Gfx::Bitmap const&>, Optional<URL::URL const&> icon_url = {}, Web::HTML::FaviconChangeCause = Web::HTML::FaviconChangeCause::Page);
     bool shows_background_activity() const;
     void finish_discard_request();
     void stop_counting_as_owned_view();
@@ -1032,7 +1039,10 @@ protected:
     struct NavigationToRetry {
         URL::URL url;
         Optional<Web::HTML::PreparedNavigationDescriptor> navigation;
+        // Whether the user started the navigation to retry in the browser's UI, which the retry is then too.
+        StartedInBrowserUI started_in_browser_ui { StartedInBrowserUI::No };
     };
+    void load(Web::HTML::PreparedNavigationDescriptor, StartedInBrowserUI);
     Optional<NavigationToRetry> navigation_to_retry_for_ongoing_navigation() const;
     void retry_navigation(NavigationToRetry, Web::Bindings::NavigationHistoryBehavior);
 
@@ -1264,6 +1274,7 @@ protected:
     RefPtr<Core::Timer> m_repeated_crash_timer;
 
     RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
+    Optional<Compositing::ScreenshotRequestId> m_pending_screenshot_request_id;
     RefPtr<Core::Promise<String>> m_pending_info_request;
 
     u64 m_next_webdriver_user_prompt_request_id { 0 };

@@ -28,6 +28,7 @@
 #include <LibWebCommon/Loader/ContentBlocking.h>
 #include <LibWebCommon/WebDriver/Error.h>
 #include <LibWebCommon/WebDriver/Input.h>
+#include <LibWebCommon/WebDriver/Screenshot.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
@@ -152,6 +153,8 @@ ViewImplementation::ViewImplementation(IsPrivate is_private)
 ViewImplementation::~ViewImplementation()
 {
     stop_counting_as_owned_view();
+    if (m_pending_screenshot_request_id.has_value())
+        Application::the().cancel_screenshot(*m_pending_screenshot_request_id);
     Application::the().media_session_coordinator().remove_view(view_id());
     // The frontend may be torn down already, so clearing the ongoing navigation must not report a URL change to it, nor
     // cancelling the view's location requests or closing the view's page (which revokes its audio playback and capture)
@@ -554,15 +557,16 @@ static bool have_same_pixels(Gfx::Bitmap const* a, Gfx::Bitmap const* b)
     return __builtin_memcmp(a->scanline_u8(0), b->scanline_u8(0), a->data_size()) == 0;
 }
 
-void ViewImplementation::set_favicon(Optional<Gfx::Bitmap const&> favicon)
+void ViewImplementation::set_favicon(Optional<Gfx::Bitmap const&> favicon, Optional<URL::URL const&> icon_url, Web::HTML::FaviconChangeCause cause)
 {
-    // NB: A page may set the favicon it already has again, which changes nothing the user sees.
+    // NB: A page may set the favicon it already has again, which changes nothing the user sees. A favicon drawn again
+    //     for another color scheme is not the page's doing either.
     auto const* new_favicon = favicon.has_value() ? &favicon.value() : nullptr;
-    if (shows_background_activity() && !have_same_pixels(m_favicon.ptr(), new_favicon))
+    if (cause == Web::HTML::FaviconChangeCause::Page && shows_background_activity() && !have_same_pixels(m_favicon.ptr(), new_favicon))
         m_changed_favicon_while_hidden = true;
     m_favicon = new_favicon;
     if (on_favicon_change)
-        on_favicon_change(favicon);
+        on_favicon_change(favicon, icon_url);
 }
 
 // The tab is displayed in a process of its own, whose page starts from a document standing in for the entry of the
@@ -1044,7 +1048,7 @@ void ViewImplementation::set_has_system_focus(bool has_system_focus)
 
 void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling)
 {
-    load(traversable().prepare_navigation(url, {}, history_handling));
+    load(traversable().prepare_navigation(url, {}, history_handling), StartedInBrowserUI::Yes);
 }
 
 static bool process_hosting_may_read_local_files(Web::HTML::EnvironmentId const& environment_id)
@@ -1063,6 +1067,11 @@ static bool process_hosting_may_read_local_files(Web::HTML::EnvironmentId const&
 // source is still that page.
 void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation)
 {
+    load(move(navigation), StartedInBrowserUI::No);
+}
+
+void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, StartedInBrowserUI started_in_browser_ui)
+{
     Optional<WebContentPage::SourceOfNavigation> held_source;
     if (auto const& fetch_client = navigation.source_snapshot_params.fetch_client; fetch_client.has_value())
         held_source = WebContentPage::take_held_source_of_navigation(navigation.navigation_id, *fetch_client);
@@ -1076,7 +1085,7 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
     if (on_before_browser_initiated_navigation)
         on_before_browser_initiated_navigation();
 
-    prepare_for_navigation_after_crash(NavigationToRetry { navigation.url, prepare_navigation_to_retry(navigation) });
+    prepare_for_navigation_after_crash(NavigationToRetry { navigation.url, prepare_navigation_to_retry(navigation), started_in_browser_ui });
     m_last_stopped_navigation.clear();
     if (navigation.url.scheme() != "javascript"sv) {
         if (navigation.url.fragment().has_value() && navigation.url.fragment()->contains(":~:"sv))
@@ -1084,7 +1093,7 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
         m_browser_ui_load = BrowserUILoad { navigation.navigation_id, navigation.url };
     }
     auto source_page = navigation.source_page_id.has_value() ? WebContentPage::page_with_id(*navigation.source_page_id) : nullptr;
-    traversable().begin_navigation(move(navigation), move(source_page), move(held_source));
+    traversable().begin_navigation(move(navigation), move(source_page), move(held_source), started_in_browser_ui);
     if (traversable().has_uncommitted_navigation())
         set_loading_state(true);
     dump_session_history("load"sv);
@@ -4529,9 +4538,13 @@ void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Opti
         return;
     }
 
+    Optional<Compositing::ScreenshotRequestId> screenshot_request_id;
+    if (Web::WebDriver::is_screenshot_command(name))
+        screenshot_request_id = Application::the().begin_webdriver_screenshot_command(command_id, name, *target);
+
     if (protocol == WebDriverProtocol::BiDi) {
         m_pending_webdriver_commands.set(command_id, { *target, name, navigable_id, protocol });
-        target->async_run_webdriver_bidi_command(command_id, *navigable_id, name, move(payload));
+        target->async_run_webdriver_bidi_command(command_id, *navigable_id, name, move(payload), screenshot_request_id);
         return;
     }
 
@@ -4544,7 +4557,7 @@ void ViewImplementation::dispatch_webdriver_content_command(u64 command_id, Opti
             cookie_document_url = navigable->active_document_url();
         m_pending_webdriver_commands.set(command_id, { *target, name, navigable_id, protocol, files_named_by_element_send_keys(name, payload), false, move(cookie_document_url) });
     }
-    target->async_run_webdriver_command(command_id, navigable_id, name, move(payload), move(arguments));
+    target->async_run_webdriver_command(command_id, navigable_id, name, move(payload), move(arguments), screenshot_request_id);
 }
 
 void ViewImplementation::run_webdriver_commands_waiting_for_a_document(Badge<CanonicalTraversable>)
@@ -4651,6 +4664,8 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     }
 
     // Screenshot and page info requests went to the outgoing page, so only it could answer them.
+    if (auto request_id = exchange(m_pending_screenshot_request_id, {}); request_id.has_value())
+        Application::the().cancel_screenshot(*request_id);
     if (auto pending_screenshot = move(m_pending_screenshot))
         pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
     if (auto pending_info_request = move(m_pending_info_request))
@@ -4779,7 +4794,7 @@ void ViewImplementation::move_pending_webdriver_commands_to_new_host(Badge<Canon
 
         command.page = new_host;
         command.only_waits_for_navigation = true;
-        new_host.async_run_webdriver_command(command_id, navigable_id, "wait_for_navigation"_string, JsonValue {}, {});
+        new_host.async_run_webdriver_command(command_id, navigable_id, "wait_for_navigation"_string, JsonValue {}, {}, {});
     }
 }
 
@@ -5460,6 +5475,8 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason 
 
     // Closing the tab can destroy this view, so it's closed on a later turn of the event loop.
     if (!respawn_web_content_process_after_crash()) {
+        if (auto request_id = exchange(m_pending_screenshot_request_id, {}); request_id.has_value())
+            Application::the().cancel_screenshot(*request_id);
         if (auto pending_screenshot = move(m_pending_screenshot))
             pending_screenshot->reject(Error::from_string_literal("The tab closed before taking the screenshot"));
         if (auto pending_info_request = move(m_pending_info_request))
@@ -5526,13 +5543,14 @@ Optional<ViewImplementation::NavigationToRetry> ViewImplementation::navigation_t
         navigation = traversable().navigation_being_finalized();
     if (!navigation)
         return {};
-    return NavigationToRetry { navigation->current_url(), navigation->retry };
+    return NavigationToRetry { navigation->current_url(), navigation->retry, navigation->started_in_browser_ui };
 }
 
 void ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings::NavigationHistoryBehavior history_handling)
 {
+    // NB: A retry is a navigation that the user started in the browser's UI only if the one it retries was.
     if (!retry.navigation.has_value()) {
-        load_from_browser_ui(retry.url, history_handling);
+        load(traversable().prepare_navigation(retry.url, {}, history_handling), retry.started_in_browser_ui);
         return;
     }
     auto navigation = retry.navigation.release_value();
@@ -5541,12 +5559,12 @@ void ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings
     if (auto const& fetch_client = navigation.source_snapshot_params.fetch_client; fetch_client.has_value() && navigation.url.scheme().is_one_of("http"sv, "https"sv)) {
         auto source_page = navigation.source_page_id.has_value() ? WebContentPage::page_with_id(*navigation.source_page_id) : nullptr;
         if (!source_page || !WebContentPage::find_source_of_navigation(source_page->client(), *fetch_client).has_value()) {
-            load_from_browser_ui(retry.url, history_handling);
+            load(traversable().prepare_navigation(retry.url, {}, history_handling), retry.started_in_browser_ui);
             return;
         }
     }
     navigation.history_handling = history_handling;
-    load(move(navigation));
+    load(move(navigation), retry.started_in_browser_ui);
 }
 
 void ViewImplementation::prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry)
@@ -6042,7 +6060,7 @@ NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_screenshot(Sc
 
     auto promise = Core::Promise<LexicalPath>::construct();
     m_pending_screenshot = promise;
-    page().async_take_document_screenshot(type == ScreenshotType::Visible);
+    page().async_take_document_screenshot(request_screenshot_of_page(), type == ScreenshotType::Visible);
     return promise;
 }
 
@@ -6069,18 +6087,27 @@ NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_dom_node_scre
     }
 
     m_pending_screenshot = promise;
-    page().async_take_dom_node_screenshot(node_id);
+    page().async_take_dom_node_screenshot(request_screenshot_of_page(), node_id);
 
     return promise;
 }
 
-void ViewImplementation::did_receive_screenshot(Badge<WebContentPage>, Gfx::ShareableBitmap const& screenshot)
+Compositing::ScreenshotRequestId ViewImplementation::request_screenshot_of_page()
 {
-    // A renderer answers a screenshot request; any other screenshot it sends is misbehavior.
-    if (!m_pending_screenshot) {
-        page().client().did_misbehave("did_take_screenshot"sv, "no screenshot was requested"sv);
+    auto request_id = Application::the().request_screenshot(page(), [weak_this = make_weak_ptr()](Optional<Gfx::ShareableBitmap> screenshot) {
+        if (!weak_this)
+            return;
+        weak_this->m_pending_screenshot_request_id.clear();
+        weak_this->did_receive_screenshot({}, screenshot.value_or({}));
+    });
+    m_pending_screenshot_request_id = request_id;
+    return request_id;
+}
+
+void ViewImplementation::did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const& screenshot)
+{
+    if (!m_pending_screenshot)
         return;
-    }
 
     write_screenshot(screenshot.bitmap())
         ->when_resolved([pending_screenshot = m_pending_screenshot](auto const& path) {

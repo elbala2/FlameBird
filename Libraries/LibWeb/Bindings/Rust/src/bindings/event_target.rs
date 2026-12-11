@@ -14,15 +14,17 @@ use core::ptr::NonNull;
 
 use ak::{Utf16FlyString, Utf16String};
 use libjs_rust::api::{FunctionObject, Gc, Realm, Trace, Value, Vm};
+use libweb_rust::dom::bindings::{self as dom_bindings, EventBoolean, EventCell, EventState, EventSteps};
+use libweb_rust::dom::event_handlers;
+use libweb_rust::dom::event_target::EventTargetCell;
 
 use crate::bindings::CallContext;
-use crate::bindings::callback::CallbackInterface;
+use crate::bindings::callback::{CallbackInterface, event_handler_value};
 use crate::bindings::conversions::{CppInterface, window_proxy_cell};
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::{relevant_settings_object, settings_object_of_realm};
 use crate::bindings::interface::{Interface, InterfaceCell, Ref, Wrappable, cell_from_abi, cell_into_abi};
-use crate::dom::event_handlers::{UncompiledEventHandler, event_handler_idl_attribute_value};
-use crate::webidl::callback_type::web_bindings_create_callback_with_context;
+use crate::dom::event_handlers::{event_handler_idl_attribute_value, other_world_of_running_script};
 
 unsafe extern "C" {
     fn web_bindings_create_event_target() -> *mut c_void;
@@ -38,12 +40,6 @@ unsafe extern "C" {
     );
     fn web_bindings_has_event_listener(event_target: *mut c_void, r#type: ak::Span<'_, u8>) -> bool;
     fn web_bindings_has_event_listeners(event_target: *mut c_void) -> bool;
-    fn web_bindings_event_handler_attribute(
-        event_target: *mut c_void,
-        name: ak::Span<'_, u8>,
-        uncompiled_handler: *mut UncompiledEventHandler,
-    ) -> *mut c_void;
-    fn web_bindings_set_event_handler_attribute(event_target: *mut c_void, name: ak::Span<'_, u8>, value: *mut c_void);
     fn web_bindings_add_event_listener_without_options(
         event_target: *mut c_void,
         r#type: ak::Span<'_, u8>,
@@ -93,23 +89,11 @@ unsafe extern "C" {
     );
     fn web_bindings_ui_event_set_view(event: *mut c_void, view: *mut c_void);
     fn web_bindings_ui_event_set_view_and_detail(event: *mut c_void, view: *mut c_void, detail: i32);
-    fn web_bindings_event_set_target(event: *mut c_void, target: *mut c_void);
-    fn web_bindings_event_related_target(event: *mut c_void) -> *mut c_void;
-    fn web_bindings_event_set_related_target(event: *mut c_void, related_target: *mut c_void);
-    fn web_bindings_event_set_is_trusted(event: *mut c_void, is_trusted: bool);
     pub(crate) fn web_bindings_dispatch_event(target: *mut c_void, event: *mut c_void) -> bool;
-    fn web_bindings_event_stop_immediate_propagation(event: *mut c_void);
     fn web_bindings_dispatch_event_with_legacy_output_did_listeners_throw_flag(
         target: *mut c_void,
         event: *mut c_void,
     ) -> bool;
-    fn web_bindings_event_canceled(event: *mut c_void) -> bool;
-    fn web_bindings_event_set_canceled(event: *mut c_void);
-    fn web_bindings_event_dispatched(event: *mut c_void) -> bool;
-    fn web_bindings_event_type(event: *mut c_void) -> usize;
-    fn web_bindings_event_is_trusted(event: *mut c_void) -> bool;
-    fn web_bindings_event_time_stamp(event: *mut c_void) -> f64;
-    fn web_bindings_event_cancelable(event: *mut c_void) -> bool;
     fn web_bindings_initialize_event(event: *mut c_void, r#type: usize, bubbles: bool, cancelable: bool);
     fn web_bindings_event_retarget_against_current_target(event: *mut c_void, object: *mut c_void) -> *mut c_void;
 }
@@ -219,15 +203,7 @@ impl CppEventTarget {
         let settings_object = settings_object_of_realm(cx.vm(), cx.realm());
         // NB: The IDL callback interface type value of the function, with the settings object of the realm as its
         //     callback context.
-        // SAFETY: The function and the settings object are live, and LibWeb returns a live callback, which the cell
-        //         keeps alive while the listener is added.
-        let callback = unsafe {
-            CppCell::from_raw(web_bindings_create_callback_with_context(
-                callback.as_ptr().cast(),
-                settings_object.as_ptr(),
-                false,
-            ))
-        };
+        let callback = CallbackInterface::create(cx.vm(), callback.upcast(), &settings_object);
         // SAFETY: The EventTarget and the callback are live, and the type is lent for the call.
         unsafe {
             web_bindings_add_event_listener_without_options(
@@ -362,17 +338,38 @@ impl CppEvent {
 
     /// The related target of the event, an EventTarget that the event keeps alive.
     pub(crate) fn related_target(&self) -> Option<NonNull<c_void>> {
-        // SAFETY: The event is live.
-        NonNull::new(unsafe { web_bindings_event_related_target(self.as_ptr()) })
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::event_related_target(self.event_cell()) }.map(NonNull::cast)
+    }
+
+    /// Sets the related target of the event to the EventTarget whose cell starts at `related_target`, or to null.
+    ///
+    /// # Safety
+    ///
+    /// `related_target` must be null or the start of a live EventTarget.
+    pub(crate) unsafe fn set_related_target_raw(&self, related_target: *mut c_void) {
+        // SAFETY: The event is live, the caller passes null or a live EventTarget, and the bindings run on the main
+        //         thread.
+        unsafe {
+            dom_bindings::set_event_related_target(
+                self.event_cell(),
+                related_target.cast::<EventTargetCell>().as_ref(),
+            );
+        }
     }
 
     /// Sets the related target of the event, which must be an EventTarget.
     pub(crate) fn set_related_target(&self, related_target: Option<CppInterface>) {
-        // SAFETY: The event and the related target are live.
+        // NB: An object that is no EventTarget sets the related target to null.
+        let related_target = related_target.map(CppInterface::cell_ptr).filter(|cell| {
+            // SAFETY: The object is live.
+            unsafe { dom_bindings::wrappable_is_event_target(*cell) }
+        });
+        // SAFETY: The event and the related target are live, and the bindings run on the main thread.
         unsafe {
-            web_bindings_event_set_related_target(
-                self.as_ptr(),
-                related_target.map_or(core::ptr::null_mut(), |target| target.cell().as_ptr()),
+            dom_bindings::set_event_related_target(
+                self.event_cell(),
+                related_target.map(|cell| cell.cast::<EventTargetCell>().as_ref()),
             );
         }
     }
@@ -389,15 +386,47 @@ impl CppEvent {
         detail: i32,
         kind: UIEventKind,
     ) -> Self {
-        let time_stamp = current_high_resolution_time(realm);
-        // SAFETY: The view is live, the type is lent for the call, and LibWeb returns a live event.
+        // SAFETY: The view is null or the WindowProxy of a live WindowProxy object.
+        unsafe {
+            Self::create_ui_event_for_owner_at(
+                current_high_resolution_time(realm),
+                r#type,
+                bubbles,
+                cancelable,
+                composed,
+                view.map_or(core::ptr::null_mut(), window_proxy_cell),
+                detail,
+                kind,
+            )
+        }
+    }
+
+    /// A new RustUIEvent whose time stamp is `time_stamp` and whose view is the WindowProxy `view`, or none if it is
+    /// null, for an object of an interface that inherits from UIEvent to own.
+    ///
+    /// # Safety
+    ///
+    /// `view` must be null or a live WindowProxy.
+    #[allow(clippy::too_many_arguments, reason = "the members of a UIEventInit")]
+    pub(crate) unsafe fn create_ui_event_for_owner_at(
+        time_stamp: f64,
+        r#type: &Utf16String,
+        bubbles: bool,
+        cancelable: bool,
+        composed: bool,
+        view: *mut c_void,
+        detail: i32,
+        kind: UIEventKind,
+    ) -> Self {
+        // SAFETY: The caller guarantees the view is null or a live WindowProxy, the type is lent for the call, and LibWeb
+        //         returns a live event.
         Self(unsafe {
             CppCell::from_raw(web_bindings_create_rust_ui_event(
                 r#type.raw_identity(),
                 bubbles,
                 cancelable,
                 composed,
-                view.map_or(core::ptr::null_mut(), window_proxy_cell),
+                view,
                 detail,
                 kind,
                 time_stamp,
@@ -452,42 +481,55 @@ impl CppEvent {
     ///
     /// `target` must be a live EventTarget or null.
     pub(crate) unsafe fn set_target(&self, target: *mut c_void) {
-        // SAFETY: The event is live, and the caller passes a live EventTarget or null.
-        unsafe { web_bindings_event_set_target(self.as_ptr(), target) };
+        // SAFETY: The event is live, the caller passes a live EventTarget or null, and the bindings run on the main
+        //         thread.
+        unsafe { dom_bindings::set_event_target(self.event_cell(), target.cast::<EventTargetCell>().as_ref()) };
     }
 
     pub(crate) fn as_ptr(&self) -> *mut c_void {
         self.0.as_ptr()
     }
 
+    fn event_cell(&self) -> &EventCell {
+        // SAFETY: The cell is a live DOM::Event, which the reference keeps alive.
+        unsafe { &*self.as_ptr().cast::<EventCell>() }
+    }
+
+    /// Makes the event one that is dispatched only to the listeners of one wrapper world, which the object that owns it
+    /// knows, see crate::dom::event_listener_invocation.
+    pub(crate) fn set_for_one_world(&self) {
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::set_event_state(self.event_cell(), EventState::ForOneWorld) };
+    }
+
     /// https://dom.spec.whatwg.org/#dom-event-istrusted
     pub(crate) fn set_is_trusted(&self, is_trusted: bool) {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_set_is_trusted(self.as_ptr(), is_trusted) };
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::set_event_state(self.event_cell(), EventState::IsTrusted(is_trusted)) };
     }
 
     /// https://dom.spec.whatwg.org/#dom-event-type
     pub(crate) fn r#type(&self) -> Utf16String {
-        // SAFETY: The event is live, and LibWeb lends its type, which this copies.
-        unsafe { Utf16FlyString::from_raw_borrowed(web_bindings_event_type(self.as_ptr())) }.into()
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::event_type(self.event_cell()) }.into()
     }
 
     /// https://dom.spec.whatwg.org/#dom-event-istrusted
     pub(crate) fn is_trusted(&self) -> bool {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_is_trusted(self.as_ptr()) }
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::event_boolean(self.event_cell(), EventBoolean::IsTrusted) }
     }
 
     /// https://dom.spec.whatwg.org/#dom-event-timestamp
     pub(crate) fn time_stamp(&self) -> f64 {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_time_stamp(self.as_ptr()) }
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::event_time_stamp(self.event_cell()) }
     }
 
     /// https://dom.spec.whatwg.org/#dom-event-cancelable
     pub(crate) fn cancelable(&self) -> bool {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_cancelable(self.as_ptr()) }
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::event_boolean(self.event_cell(), EventBoolean::Cancelable) }
     }
 
     /// The result of retargeting the object, an EventTarget, against the event's currentTarget,
@@ -504,26 +546,26 @@ impl CppEvent {
 
     /// Sets the event's stop propagation flag and stop immediate propagation flag.
     pub(crate) fn stop_immediate_propagation(&self) {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_stop_immediate_propagation(self.as_ptr()) };
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::run_event_steps(self.event_cell(), EventSteps::StopImmediatePropagation) };
     }
 
     /// https://dom.spec.whatwg.org/#canceled-flag
     pub(crate) fn canceled(&self) -> bool {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_canceled(self.as_ptr()) }
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::event_boolean(self.event_cell(), EventBoolean::DefaultPrevented) }
     }
 
     /// Sets the canceled flag, https://dom.spec.whatwg.org/#canceled-flag
     pub(crate) fn set_canceled(&self) {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_set_canceled(self.as_ptr()) };
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::set_event_state(self.event_cell(), EventState::Canceled) };
     }
 
     /// https://dom.spec.whatwg.org/#dispatch-flag
     pub(crate) fn dispatched(&self) -> bool {
-        // SAFETY: The event is live.
-        unsafe { web_bindings_event_dispatched(self.as_ptr()) }
+        // SAFETY: The event is live, and the bindings run on the main thread.
+        unsafe { dom_bindings::event_boolean(self.event_cell(), EventBoolean::Dispatch) }
     }
 
     /// https://dom.spec.whatwg.org/#concept-event-initialize
@@ -541,30 +583,39 @@ fn event_target_of(object: &impl Wrappable) -> *mut c_void {
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#event-handler-idl-attributes
+/// NB: Script of a wrapper world other than the main one gets the event handler of its own world, see
+///     dom::event_handlers.
 pub(crate) fn event_handler_attribute(vm: &Vm, object: &impl Wrappable, event_type: &str) -> Value {
-    let mut uncompiled_handler = UncompiledEventHandler::none();
-    // SAFETY: The EventTarget is live, the name is lent for the call, and the out parameter outlives it.
-    let callback = unsafe {
-        web_bindings_event_handler_attribute(
-            event_target_of(object),
-            ak::Span::new(event_type.as_bytes()),
-            &raw mut uncompiled_handler,
+    let name = Utf16FlyString::from_utf8(event_type);
+    // SAFETY: The EventTarget and the world are live, the name is held for the call, and the bindings run on the main
+    //         thread.
+    let value = unsafe {
+        event_handlers::event_handler_attribute(
+            &*event_target_of(object).cast::<EventTargetCell>(),
+            name.raw_identity(),
+            event_handlers::EventHandlerOwner::Object,
+            other_world_of_running_script(vm),
         )
     };
-    event_handler_idl_attribute_value(vm, callback, &uncompiled_handler)
+    event_handler_idl_attribute_value(vm, value)
 }
 
 /// https://html.spec.whatwg.org/multipage/webappapis.html#event-handler-idl-attributes
-pub(crate) fn set_event_handler_attribute(object: &impl Wrappable, event_type: &str, value: Value) {
-    // NB: EventHandler is [LegacyTreatNonObjectAsNull], so a value that is not an object sets the handler to null.
-    let value = if value.is_object() {
-        value.as_object().as_ptr().cast()
-    } else {
-        core::ptr::null_mut()
-    };
-    // SAFETY: The EventTarget and the value are live, and the name is lent for the call.
+/// NB: Script of a wrapper world other than the main one sets the event handler of its own world, see
+///     dom::event_handlers.
+pub(crate) fn set_event_handler_attribute(vm: &Vm, object: &impl Wrappable, event_type: &str, value: Value) {
+    let value = NonNull::new(event_handler_value(vm, value));
+    let name = Utf16FlyString::from_utf8(event_type);
+    // SAFETY: The EventTarget, the world and the value are live, the name is held for the call, and the bindings run
+    //         on the main thread.
     unsafe {
-        web_bindings_set_event_handler_attribute(event_target_of(object), ak::Span::new(event_type.as_bytes()), value);
+        event_handlers::set_event_handler_attribute_of(
+            &*event_target_of(object).cast::<EventTargetCell>(),
+            name.raw_identity(),
+            event_handlers::EventHandlerOwner::Object,
+            other_world_of_running_script(vm),
+            value,
+        );
     }
 }
 

@@ -65,7 +65,6 @@
 #include <LibWeb/HTML/BroadcastChannel.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
-#include <LibWeb/HTML/Focus.h>
 #include <LibWeb/HTML/FormAssociatedElement.h>
 #include <LibWeb/HTML/HTMLIFrameElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
@@ -129,6 +128,10 @@ ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transpo
     , m_page_host(PageHost::create(*this))
     , m_enable_test_mode(enable_test_mode)
 {
+    // The UI process started this process, and die() ends it. So, once the UI process has closed the connection, shut
+    // down right away, rather than handle startup messages and make sync requests on a closed connection.
+    set_peer_owns_this_process(true);
+
     Web::StorageAPI::set_storage_area_mirror_client(this);
     Web::IndexedDB::set_indexed_db_client(this);
 }
@@ -410,8 +413,10 @@ void ConnectionFromClient::run_focusing_steps_for_navigable(Web::PageId page_id,
     auto page = this->page(page_id);
     if (!page.has_value())
         return;
-    if (auto* navigable = as_if<Web::HTML::LocalNavigable>(page->page().navigable_with_id(navigable_id).ptr()))
-        Web::HTML::run_focusing_steps(navigable->active_document(), nullptr, focus_trigger);
+    if (auto* navigable = as_if<Web::HTML::LocalNavigable>(page->page().navigable_with_id(navigable_id).ptr())) {
+        if (auto document = navigable->active_document())
+            document->run_focusing_steps(*document, focus_trigger);
+    }
 }
 
 void ConnectionFromClient::focus_window_of_navigable(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id)
@@ -494,7 +499,7 @@ static void take_viewport_sizes_held_for_webdriver_command(PageHost& page_host)
     });
 }
 
-void ConnectionFromClient::run_webdriver_command(Web::PageId page_id, u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String name, JsonValue payload, Vector<String> arguments)
+void ConnectionFromClient::run_webdriver_command(Web::PageId page_id, u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String name, JsonValue payload, Vector<String> arguments, Optional<Compositing::ScreenshotRequestId> screenshot_request_id)
 {
     auto page = this->page(page_id);
     if (!page.has_value()) {
@@ -504,10 +509,10 @@ void ConnectionFromClient::run_webdriver_command(Web::PageId page_id, u64 comman
     }
 
     take_viewport_sizes_held_for_webdriver_command(*m_page_host);
-    page->run_webdriver_command(command_id, navigable_id, name, move(payload), move(arguments));
+    page->run_webdriver_command(command_id, navigable_id, name, move(payload), move(arguments), screenshot_request_id);
 }
 
-void ConnectionFromClient::run_webdriver_bidi_command(Web::PageId page_id, u64 command_id, Web::HTML::CrossProcessId navigable_id, String method, JsonValue params)
+void ConnectionFromClient::run_webdriver_bidi_command(Web::PageId page_id, u64 command_id, Web::HTML::CrossProcessId navigable_id, String method, JsonValue params, Optional<Compositing::ScreenshotRequestId> screenshot_request_id)
 {
     auto page = this->page(page_id);
     if (!page.has_value()) {
@@ -517,7 +522,7 @@ void ConnectionFromClient::run_webdriver_bidi_command(Web::PageId page_id, u64 c
     }
 
     take_viewport_sizes_held_for_webdriver_command(*m_page_host);
-    WebContent::run_webdriver_bidi_command(*page, command_id, navigable_id, method, move(params));
+    WebContent::run_webdriver_bidi_command(*page, command_id, navigable_id, method, move(params), screenshot_request_id);
 }
 
 void ConnectionFromClient::set_webdriver_bidi_session_state(Web::WebDriver::BiDiSessionState state)
@@ -2251,7 +2256,7 @@ void ConnectionFromClient::perform_accessibility_action(Web::PageId page_id, i64
                 // A focusable element takes real DOM focus (FocusTrigger::Key so :focus-visible matches and the ring
                 // is drawn, same as tabbing). Drop any browse-mode accessibility focus ring so it does not linger.
                 element.document().set_accessibility_focus_target(nullptr);
-                Web::HTML::run_focusing_steps(&element, nullptr, Web::HTML::FocusTrigger::Key);
+                element.document().run_focusing_steps(element, Web::HTML::FocusTrigger::Key);
             } else {
                 // A non-focusable element (heading, paragraph, etc.) cannot take DOM focus. Show the accessibility
                 // focus ring instead of forcing focusability by writing a tabindex attribute, which was a permanent,
@@ -2766,22 +2771,28 @@ void ConnectionFromClient::remove_dom_node(Web::PageId page_id, Web::UniqueNodeI
     async_did_finish_editing_dom_node(page_id, previous_dom_node->unique_id());
 }
 
-void ConnectionFromClient::take_document_screenshot(Web::PageId page_id, bool from_the_viewport)
+void ConnectionFromClient::take_document_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, bool from_the_viewport)
 {
     auto page = this->page(page_id);
     if (!page.has_value())
         return;
 
-    page->queue_screenshot_task({}, from_the_viewport ? Web::ScreenshotOrigin::Viewport : Web::ScreenshotOrigin::Document);
+    page->queue_screenshot_task(request_id, {}, from_the_viewport ? Web::ScreenshotOrigin::Viewport : Web::ScreenshotOrigin::Document);
 }
 
-void ConnectionFromClient::take_dom_node_screenshot(Web::PageId page_id, Web::UniqueNodeID node_id)
+void ConnectionFromClient::take_dom_node_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, Web::UniqueNodeID node_id)
 {
     auto page = this->page(page_id);
     if (!page.has_value())
         return;
 
-    page->queue_screenshot_task(node_id);
+    page->queue_screenshot_task(request_id, node_id);
+}
+
+void ConnectionFromClient::screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId request_id)
+{
+    if (auto page = this->page(page_id); page.has_value())
+        page->page().screenshot_finished(request_id);
 }
 
 static void append_page_text(Web::Page& page, StringBuilder& builder)
@@ -3341,6 +3352,7 @@ void ConnectionFromClient::update_input_method_state(Web::PageId page_id)
     // Blocking there re-enters the run loop and can deadlock input-method server <-> UI <-> WebContent message flow.
     Optional<Web::DevicePixelRect> caret_rect;
     bool is_enabled = false;
+    bool is_sensitive = false;
     i32 cursor_position = 0;
     i32 anchor_position = 0;
     Utf16String text_before_cursor;
@@ -3352,7 +3364,14 @@ void ConnectionFromClient::update_input_method_state(Web::PageId page_id)
             caret_rect = page->page().enclosing_device_rect(*rect);
 
         if (auto const* text_control = as_if<Web::HTML::FormAssociatedTextControlElement>(document->focused_area().ptr())) {
-            if (text_control->selection_applies()) {
+            auto const& html_element = text_control->text_control_to_html_element();
+            auto const* input_element = as_if<Web::HTML::HTMLInputElement>(html_element);
+            if (input_element && input_element->type_state() == Web::HTML::HTMLInputElement::TypeAttributeState::Password) {
+                // NB: Password fields report no surrounding text and are marked as sensitive. Composition still
+                //     works without surrounding text.
+                is_enabled = input_element->is_mutable();
+                is_sensitive = true;
+            } else if (text_control->selection_applies()) {
                 auto value = text_control->relevant_value();
                 auto selection_start = text_control->selection_start();
                 auto selection_end = text_control->selection_end();
@@ -3362,8 +3381,7 @@ void ConnectionFromClient::update_input_method_state(Web::PageId page_id)
                 auto text_before_start = cursor > maximum_input_method_surrounding_text_length ? cursor - maximum_input_method_surrounding_text_length : 0;
                 auto text_after_length = min(value_length - cursor, maximum_input_method_surrounding_text_length);
 
-                auto const& html_element = text_control->text_control_to_html_element();
-                if (auto const* input_element = as_if<Web::HTML::HTMLInputElement>(html_element))
+                if (input_element)
                     is_enabled = input_element->is_mutable();
                 else if (auto const* text_area_element = as_if<Web::HTML::HTMLTextAreaElement>(html_element))
                     is_enabled = text_area_element->is_mutable();
@@ -3401,7 +3419,7 @@ void ConnectionFromClient::update_input_method_state(Web::PageId page_id)
         }
     }
 
-    async_did_update_input_method_state(page_id, caret_rect, is_enabled, cursor_position, anchor_position, move(text_before_cursor), move(text_after_cursor));
+    async_did_update_input_method_state(page_id, caret_rect, is_enabled, is_sensitive, cursor_position, anchor_position, move(text_before_cursor), move(text_after_cursor));
 }
 
 void ConnectionFromClient::set_content_blocking_policy(Web::PageId page_id, bool enabled, Vector<String> disabled_sites)
@@ -3615,6 +3633,30 @@ void ConnectionFromClient::handle_file_return(Web::PageId, i32 error, Optional<I
     VERIFY(file_request.value().on_file_request_finish);
 
     file_request.value().on_file_request_finish(error != 0 ? Error::from_errno(error) : ErrorOr<Core::Handle> { file->take_handle() });
+}
+
+void ConnectionFromClient::request_extension_resource(Web::PageId page_id, URL::URL const& url, Web::PageClient::ExtensionResourceCallback on_complete)
+{
+    i32 const id = last_id++;
+    m_requested_extension_resources.set(id, { page_id, move(on_complete) });
+    async_did_request_extension_resource(page_id, url, id);
+}
+
+// The reads that a page started end with it, so that what their callbacks hold does not outlive the page.
+void ConnectionFromClient::drop_requested_extension_resources(Web::PageId page_id)
+{
+    m_requested_extension_resources.remove_all_matching([&](auto, auto const& request) {
+        return request.page_id == page_id;
+    });
+}
+
+void ConnectionFromClient::handle_extension_resource_return(Web::PageId, i32 request_id, Optional<ByteBuffer> data, Vector<HTTP::Header> response_headers)
+{
+    // NB: The read is no longer pending once its page has closed.
+    auto request = m_requested_extension_resources.take(request_id);
+    if (!request.has_value())
+        return;
+    request->on_complete(move(data), move(response_headers));
 }
 
 void ConnectionFromClient::request_file(Web::PageId page_id, Web::FileRequest file_request)

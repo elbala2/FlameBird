@@ -51,10 +51,15 @@ interface Internals {
     // This does not work for values stored only in optimized locals or registers.
     [ImplementedIn=Rust] undefined markAsGarbage(DOMString variableName);
     [ImplementedIn=Rust] boolean wrapperIsPreserved(object object);
+    // A new RTCEncodedAudioFrame or RTCEncodedVideoFrame whose data is a new ArrayBuffer of the bytes, without a
+    // connection that sends it.
+    [ImplementedIn=Rust] RTCEncodedAudioFrame createEncodedAudioFrame(sequence<octet> bytes);
+    [ImplementedIn=Rust] RTCEncodedVideoFrame createEncodedVideoFrame(sequence<octet> bytes);
     // Runs the script in the realm that the window of this document has in the world of the given name, which is a
-    // world other than the main one, as that of a browser extension, made on first use. Returns the completion value
-    // of the script as it is, or throws what the script throws.
-    [ImplementedIn=Rust] any evaluateInWorld(DOMString worldName, DOMString source);
+    // world other than the main one, as that of a browser extension, made on first use. Every window of the agent names
+    // the same world with the same name. Returns the completion value
+    // of the script as it is, or throws what the script throws, which are of that world.
+    [ImplementedIn=Rust, ReturnsValuesOfOtherWorlds] any evaluateInWorld(DOMString worldName, DOMString source);
     // Asks the global of the given document, or else the global of the object's realm.
     [ImplementedIn=Rust] boolean hasPendingActivity(object object, optional Document document);
     unsigned long long messagePortPendingOutgoingMessageCount(MessagePort port);
@@ -181,7 +186,7 @@ interface Internals {
     [ImplementedIn=Rust] DOMString devtoolsGrip(any value);
     [ImplementedIn=Rust] DOMString devtoolsProperties(any value);
     [ImplementedIn=Rust] DOMString devtoolsLog(sequence<any> arguments);
-    DOMString devtoolsLoggedProperties(unsigned long long objectId);
+    [ImplementedIn=Rust] DOMString devtoolsLoggedProperties(unsigned long long objectId);
     [ImplementedIn=Rust] DOMString devtoolsLogTable(object tableData);
     // Whether errors keep long stack traces, as they do while a DevTools client or a WebDriver BiDi session is attached.
     [ImplementedIn=Rust] undefined setLongStackTracesEnabled(boolean enabled);
@@ -227,6 +232,13 @@ interface Internals {
     boolean setHttpMemoryCacheEnabled(boolean enabled);
     // Whether two functions run the same compiled code, which compiles them if they did not run yet.
     [ImplementedIn=Rust] boolean functionsShareCode(any a, any b);
+    // Adds a style sheet to this window's document with the given cascade origin, which no script of the document can
+    // see, and returns the handle that removes it.
+    unsigned long long insertCSS(DOMString css, InternalsCSSOrigin origin);
+    // Removes the sheets that insertCSS() added with this text and origin, and returns whether there were any.
+    boolean removeCSS(DOMString css, InternalsCSSOrigin origin);
+    // Removes the sheet that insertCSS() returned the handle of, and returns whether there was one.
+    boolean removeCSSByHandle(unsigned long long handle);
     // Whether a classic script from the given URL is in the compiled script cache for this window's partition.
     boolean compiledScriptCacheContains(DOMString url);
     boolean setDiskCacheEnabledForNavigations(boolean enabled);
@@ -623,6 +635,7 @@ enum InternalsNavigatorCompatibilityMode { "chrome", "gecko", "webkit" };
 enum SpellingMenuItem { "none", "guess", "ignore", "learn" };
 enum DisplayListDumpFormat { "text", "jsonl" };
 enum ScrollGesturePhase { "none", "ongoing", "momentum", "ended" };
+enum InternalsCSSOrigin { "author", "user" };
 enum MouseEventThroughUIProcessType { "mousedown", "mouseup", "mousemove", "mouseleave" };
 
 dictionary StyleRecordsDumpOptions {

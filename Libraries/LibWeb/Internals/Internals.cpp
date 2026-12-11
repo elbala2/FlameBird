@@ -65,17 +65,14 @@
 #include <LibWeb/DOM/Text.h>
 #include <LibWeb/DOMURL/DOMURL.h>
 #include <LibWeb/Dump.h>
-#include <LibWeb/Editing/SpellingMarkers.h>
-#include <LibWeb/Editing/WritingSuggestionController.h>
 #include <LibWeb/Fetch/Fetching/ClientContextSnapshots.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
 #include <LibWeb/Geolocation/Geolocation.h>
 #include <LibWeb/Geometry/DOMPointReadOnly.h>
 #include <LibWeb/Geometry/DOMRect.h>
-#include <LibWeb/HTML/AnimatedBitmapDecodedImageData.h>
 #include <LibWeb/HTML/AutoplaySettings.h>
-#include <LibWeb/HTML/BitmapDecodedImageData.h>
 #include <LibWeb/HTML/BrowsingContext.h>
+#include <LibWeb/HTML/DecodedImageData.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventLoop/TaskQueue.h>
 #include <LibWeb/HTML/FormAssociatedElement.h>
@@ -91,14 +88,14 @@
 #include <LibWeb/HTML/MessagePort.h>
 #include <LibWeb/HTML/Navigable.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
+#include <LibWeb/HTML/Scripting/Agent.h>
+#include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/ConsoleInputCompletion.h>
-#include <LibWeb/HTML/Scripting/DevToolsObjectTable.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/ScriptCompilation.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/SharedResourceRequest.h>
-#include <LibWeb/HTML/TextDirectiveGenerator.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
@@ -143,8 +140,11 @@
 #include <LibWebCommon/StorageAPI/StorageEndpoint.h>
 #include <LibWebCommon/WebDriver/Response.h>
 #include <LibWebCommon/WebView/AccessibilityNodeData.h>
+#include <LibWebCommon/WebView/Debugger.h>
 
 namespace Web::Internals {
+
+extern "C" bool web_rust_decoded_image_data_animated_facts_for_testing(HTML::DecodedImageData const*, DOM::RustFFI::AnimatedImageFactsForTesting*);
 
 static u16 s_echo_server_port { 0 };
 static u16 s_https_echo_server_port { 0 };
@@ -197,21 +197,13 @@ void Internals::visit_edges(GC::Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
     visitor.visit(m_gamepads);
-    if (m_devtools_object_table.has_value())
-        m_devtools_object_table->visit_edges(visitor);
-    m_devtools_logged_objects.visit_edges(visitor);
-    visitor.visit(m_world_realm_execution_contexts);
+    visitor.visit(m_devtools_objects);
 }
 
 GC::Ref<GC::Cell> Internals::world_realm_execution_context(Utf16String const& world_name)
 {
-    if (auto it = m_world_realm_execution_contexts.find(world_name); it != m_world_realm_execution_contexts.end())
-        return it->value;
-
-    auto wrapper_world = heap().allocate<Bindings::WrapperWorld>(Bindings::WrapperWorld::Type::Extension);
-    auto execution_context = Bindings::create_a_realm_of_wrapper_world_for_window(window(), wrapper_world);
-    m_world_realm_execution_contexts.set(world_name, execution_context);
-    return execution_context;
+    auto& wrapper_world = HTML::relevant_agent(window()).extension_world(world_name);
+    return Bindings::realm_execution_context_of_wrapper_world_for_window(window(), wrapper_world);
 }
 
 void Internals::signal_test_is_done(Utf16String const& text)
@@ -464,12 +456,12 @@ static void collect_garbage_from_the_outermost_event_loop_turn(MoveCells move_ce
 
 WebIDL::UnsignedLongLong Internals::discard_decoded_image_frames()
 {
-    return HTML::BitmapDecodedImageData::discard_all_discardable_frames();
+    return DOM::RustFFI::rust_bitmap_images_discard_all_discardable_frames();
 }
 
 void Internals::set_delay_before_decoding_images_smaller(WebIDL::UnsignedLong milliseconds)
 {
-    HTML::BitmapDecodedImageData::set_delay_before_decoding_smaller_for_testing(AK::Duration::from_milliseconds(milliseconds));
+    DOM::RustFFI::rust_bitmap_images_set_delay_before_decoding_smaller_for_testing(true, milliseconds);
 }
 
 String Internals::decoded_image_frame_size(DOM::Element& element)
@@ -506,7 +498,7 @@ bool Internals::has_pending_image_loads() const
             return true;
     }
     // An image that its draws have decoded again at another size is shown at that size once the decode lands.
-    return HTML::BitmapDecodedImageData::has_decodes_at_other_sizes_in_flight();
+    return DOM::RustFFI::rust_bitmap_images_have_decodes_at_other_sizes_in_flight();
 }
 
 void Internals::set_font_display_time(CSS::FontFace& font_face, u32 milliseconds)
@@ -1255,75 +1247,10 @@ Optional<Utf16String> Internals::generate_text_fragment_url(DOM::Range& range, U
     auto url = DOMURL::parse(current_url.utf16_view());
     if (!url.has_value())
         return {};
-    auto generated_url = HTML::generate_text_fragment_url(window().associated_document(), range, *url);
+    auto generated_url = window().associated_document().generate_text_fragment_url(range, *url);
     if (!generated_url.has_value())
         return {};
     return Utf16String::from_utf8(generated_url->serialize());
-}
-
-// The grip that the DevTools console shows for a value, from a new table.
-Utf16String Internals::devtools_grip(JSValue value)
-{
-    m_devtools_object_table.emplace(HTML::DevToolsObjectTable::RootObjects::No);
-    return Utf16String::from_utf8(m_devtools_object_table->serialize_value_as_grip(value).serialized());
-}
-
-// What DevTools lists when an object is expanded: the names of its own properties, and the class of its prototype.
-Utf16String Internals::devtools_properties(JSValue value)
-{
-    m_devtools_object_table.emplace(HTML::DevToolsObjectTable::RootObjects::No);
-    auto serialized = m_devtools_object_table->serialize_value(value);
-    if (serialized.type != WebView::DebuggerValueType::Object)
-        return "not an object"_utf16;
-
-    auto properties = m_devtools_object_table->properties_for_object(serialized.object_id);
-    if (properties.is_error())
-        return Utf16String::from_utf8(properties.error().string_literal());
-
-    JsonArray names;
-    for (auto const& property : properties.value().properties)
-        names.must_append(property.name.to_utf8());
-
-    JsonObject result;
-    result.set("properties"sv, move(names));
-    if (auto const& prototype = properties.value().prototype; prototype.has_value())
-        result.set("prototype"sv, prototype->type == WebView::DebuggerValueType::Object ? JsonValue { prototype->object_class } : JsonValue {});
-    return Utf16String::from_utf8(result.serialized());
-}
-
-// The grips that the DevTools console shows for the arguments of one logged message. The objects stay in the same table
-// across calls, as they do for a document's console.
-Utf16String Internals::devtools_log(ReadonlySpan<JSValue> arguments)
-{
-    JsonArray grips;
-    for (auto& grip : m_devtools_logged_objects.serialize_message_arguments(arguments))
-        grips.must_append(move(grip));
-    return Utf16String::from_utf8(grips.serialized());
-}
-
-// The arguments of a console.table() message, from the rows and columns that the console made of the data.
-Utf16String Internals::devtools_log_table(JSValue table_data)
-{
-    JsonArray arguments;
-    for (auto& argument : m_devtools_logged_objects.serialize_console_table_arguments(table_data))
-        arguments.must_append(move(argument));
-    return Utf16String::from_utf8(arguments.serialized());
-}
-
-// The names of the own properties of a logged object, if it's still kept.
-Utf16String Internals::devtools_logged_properties(u64 object_id)
-{
-    if (!m_devtools_logged_objects.contains(object_id))
-        return "not kept"_utf16;
-
-    auto properties = m_devtools_logged_objects.properties_for_object(object_id);
-    if (properties.is_error())
-        return Utf16String::from_utf8(properties.error().string_literal());
-
-    JsonArray names;
-    for (auto const& property : properties.value().properties)
-        names.must_append(property.name.to_utf8());
-    return Utf16String::from_utf8(names.serialized());
 }
 
 Optional<Vector<String>> Internals::complete_console_input(Utf16String const& input)
@@ -1517,6 +1444,26 @@ bool Internals::set_http_memory_cache_enabled(bool enabled)
     auto was_enabled = Web::Fetch::Fetching::http_memory_cache_enabled();
     Web::Fetch::Fetching::set_http_memory_cache_enabled(enabled);
     return was_enabled;
+}
+
+static CSS::CascadeOrigin cascade_origin_from_internals(Bindings::InternalsCSSOrigin origin)
+{
+    return origin == Bindings::InternalsCSSOrigin::User ? CSS::CascadeOrigin::User : CSS::CascadeOrigin::Author;
+}
+
+WebIDL::UnsignedLongLong Internals::insert_css(Utf16String const& css, Bindings::InternalsCSSOrigin origin)
+{
+    return window().associated_document().style_scope().add_injected_style_sheet(css, cascade_origin_from_internals(origin));
+}
+
+bool Internals::remove_css(Utf16String const& css, Bindings::InternalsCSSOrigin origin)
+{
+    return window().associated_document().style_scope().remove_injected_style_sheets(css, cascade_origin_from_internals(origin));
+}
+
+bool Internals::remove_css_by_handle(WebIDL::UnsignedLongLong handle)
+{
+    return window().associated_document().style_scope().remove_injected_style_sheet(handle);
 }
 
 bool Internals::compiled_script_cache_contains(Utf16String const& url)
@@ -3447,6 +3394,9 @@ JsonObject Internals::compare_layout_tree_with_full_rebuild()
     auto snapshot_layout_tree = [&]() {
         Layout::ForcedReadScope read { document };
         document.update_layout(DOM::UpdateLayoutReason::Debugging);
+        // NB: The dump goes into the documents that this one hosts, and reads their layout trees too.
+        if (auto navigable = document.navigable())
+            navigable->update_layout_of_hosted_inclusive_descendant_documents(DOM::UpdateLayoutReason::Debugging);
         VERIFY(document.layout_node(read));
 
         StringBuilder builder;
@@ -4046,22 +3996,23 @@ WebIDL::ExceptionOr<JsonObject> Internals::image_animation_state_for_url(Utf16St
     if (!image_data)
         return WebIDL::SimpleException { .type = WebIDL::SimpleExceptionType::TypeError, .message = Utf16String::formatted("URL's shared resource request doesn't have any associated image data: '{}'", url_utf8) };
 
-    auto const* animated_bitmap_data = as_if<HTML::AnimatedBitmapDecodedImageData>(*image_data);
-
-    if (!animated_bitmap_data)
+    DOM::RustFFI::AnimatedImageFactsForTesting facts {};
+    if (!web_rust_decoded_image_data_animated_facts_for_testing(image_data.ptr(), &facts))
         return WebIDL::SimpleException { .type = WebIDL::SimpleExceptionType::TypeError, .message = Utf16String::formatted("URL's associated image is not an animated bitmap: '{}'", url_utf8) };
 
     JsonObject object;
 
-    auto state = animated_bitmap_data->state_for_testing();
+    Compositor::AnimatedImageState state;
+    if (auto const* compositor_host = static_cast<WeakPtr<Compositor::CompositorHost> const*>(facts.compositor_host); compositor_host && *compositor_host)
+        state = (*compositor_host)->animated_image_state_for_testing(facts.frame_id);
     object.set("isAnimating"sv, state.is_animating);
-    object.set("sessionID"sv, static_cast<double>(animated_bitmap_data->m_session_id));
+    object.set("sessionID"sv, static_cast<double>(facts.session_id));
     object.set("frameIndex"sv, state.frame_index);
     object.set("shownFrameIndex"sv, state.shown_frame_index);
-    object.set("frameCount"sv, animated_bitmap_data->m_frame_count);
+    object.set("frameCount"sv, facts.frame_count);
     object.set("loopsCompleted"sv, state.loops_completed);
-    object.set("loopCount"sv, animated_bitmap_data->m_loop_count);
-    object.set("clientCount"sv, image_data->m_clients.size());
+    object.set("loopCount"sv, facts.loop_count);
+    object.set("clientCount"sv, facts.client_count);
 
     return object;
 }
@@ -4193,7 +4144,7 @@ WebIDL::ExceptionOr<void> Internals::add_spelling_error_for_testing(GC::Ref<DOM:
     auto text = spelling_test_text_node(node);
     if (!text || start >= end || end > text->length_in_utf16_code_units())
         return WebIDL::IndexSizeError::create("No text to flag in that range"_utf16);
-    text->document().spelling_markers().add(*text, start, end);
+    DOM::RustFFI::rust_editing_add_spelling_marker_for_testing(text.ptr(), start, end);
     return {};
 }
 
@@ -4202,13 +4153,7 @@ Utf16String Internals::spelling_error_ranges(GC::Ref<DOM::Node> node)
     auto text = spelling_test_text_node(node);
     if (!text)
         return {};
-    StringBuilder builder;
-    for (auto const& marker : text->document().spelling_markers().markers_for(*text)) {
-        if (!builder.is_empty())
-            builder.append(' ');
-        builder.appendff("{}-{}", marker.start, marker.end);
-    }
-    return Utf16String::from_utf8(builder.string_view());
+    return Utf16String::adopt_raw(DOM::RustFFI::rust_editing_spelling_marker_ranges_for_testing(text.ptr()));
 }
 
 GC::Ref<WebIDL::Promise> Internals::check_spelling_for_testing(Utf16String const& text)
@@ -4287,8 +4232,8 @@ Utf16String Internals::writing_suggestion()
         if (!local_navigable || !local_navigable->active_document())
             continue;
         auto document = local_navigable->active_document();
-        if (auto* controller = document->writing_suggestion_controller_if_exists(); controller && controller->showing().has_value())
-            return controller->showing()->remainder;
+        if (size_t remainder = 0; DOM::RustFFI::rust_editing_showing_writing_suggestion(document.ptr(), &remainder))
+            return Utf16String::adopt_raw(remainder);
     }
     return "(none)"_utf16;
 }
@@ -4398,6 +4343,19 @@ static DOM::Node* document_of_scrolling_state_report(JsonObject const& report)
     return DOM::Node::from_unique_id(UniqueNodeID { *document_id });
 }
 
+// NB: Why the steps of the Rust bindings could not list the properties of an object, PropertiesError in
+//     Bindings/Rust/src/html/devtools_object_table.rs.
+enum class DevToolsPropertiesError : u8 {
+    None,
+    Prototype,
+    Properties,
+    Property,
+    UnknownObject,
+};
+
+// NB: The steps of the Rust bindings that list the prototype and the own properties of an object into the result.
+using DevToolsPropertiesSteps = DevToolsPropertiesError (*)(void* context, WebView::DebuggerObjectProperties&);
+
 // The reports of Internals that Bindings/Rust/src/internals/internals.rs lends to script as objects without a prototype.
 extern "C" {
 void web_internals_compare_layout_tree_with_full_rebuild(Internals&, void* context, WebDriver::JSONNodeSteps);
@@ -4415,11 +4373,12 @@ bool web_internals_image_animation_state_for_url(DOM::RustFFI::HookException*, I
 void web_internals_active_media_session_state(Internals&, void* context, WebDriver::JSONNodeSteps);
 void web_internals_now_playing_state_for_testing(Internals&, void* context, WebDriver::JSONNodeSteps);
 DOM::Node* web_internals_node_with_unique_id(i64);
-FlatPtr web_internals_devtools_grip(Internals&, JSValue);
-FlatPtr web_internals_devtools_properties(Internals&, JSValue);
-FlatPtr web_internals_devtools_log(Internals&, JSValue const* arguments, size_t count);
-FlatPtr web_internals_devtools_log_table(Internals&, JSValue table_data);
+GC::ForeignCell* web_internals_devtools_objects(Internals&);
+void web_internals_set_devtools_objects(Internals&, GC::ForeignCell&);
+FlatPtr web_internals_json_text(void* context, WebDriver::JSONCloneSteps);
+FlatPtr web_internals_devtools_properties_text(void* context, DevToolsPropertiesSteps, bool with_prototype);
 GC::Cell* web_internals_world_realm_execution_context(Internals&, FlatPtr world_name);
+GC::Cell* web_internals_create_world_script(HTML::EnvironmentSettingsObject&, GC::Cell& world_realm, FlatPtr source);
 bool web_internals_has_pending_activity(Bindings::Wrappable&, DOM::Document*, Bindings::Wrappable& relevant_global);
 HTML::Window* web_internals_window_of(HTML::WindowProxy*, Bindings::Wrappable*);
 bool web_internals_window_has_destroyed_document(Bindings::Wrappable&);
@@ -4430,6 +4389,13 @@ size_t web_internals_active_timer_ids(Internals&, HTML::Window&, i32* ids, size_
 GC::Cell* web_internals_world_realm_execution_context(Internals& internals, FlatPtr world_name)
 {
     return internals.world_realm_execution_context(Utf16String::from_raw(world_name)).ptr();
+}
+
+// A classic script of the source, which the caller gives up, of the realm that the global object of the settings object
+// has in a wrapper world other than the main one, as the content script of an extension is.
+GC::Cell* web_internals_create_world_script(HTML::EnvironmentSettingsObject& settings, GC::Cell& world_realm, FlatPtr source)
+{
+    return HTML::ClassicScript::create({}, Utf16String::adopt_raw(source), settings, settings.api_base_url(), 1, HTML::ClassicScript::MutedErrors::No, HTML::ScriptRegistry::IsInlineSource::No, world_realm).ptr();
 }
 
 bool web_internals_has_pending_activity(Bindings::Wrappable& wrappable, DOM::Document* document, Bindings::Wrappable& relevant_global)
@@ -4555,24 +4521,51 @@ DOM::Node* web_internals_node_with_unique_id(i64 node_id)
     return DOM::Node::from_unique_id(UniqueNodeID { node_id });
 }
 
-FlatPtr web_internals_devtools_grip(Internals& internals, JSValue value)
+GC::ForeignCell* web_internals_devtools_objects(Internals& internals)
 {
-    return internals.devtools_grip(value).into_raw();
+    return internals.devtools_objects().ptr();
 }
 
-FlatPtr web_internals_devtools_properties(Internals& internals, JSValue value)
+void web_internals_set_devtools_objects(Internals& internals, GC::ForeignCell& devtools_objects)
 {
-    return internals.devtools_properties(value).into_raw();
+    internals.set_devtools_objects(devtools_objects);
 }
 
-FlatPtr web_internals_devtools_log(Internals& internals, JSValue const* arguments, size_t count)
+// NB: The text of the JSON value that the steps of the Rust bindings append.
+FlatPtr web_internals_json_text(void* context, WebDriver::JSONCloneSteps steps)
 {
-    return internals.devtools_log({ arguments, count }).into_raw();
+    return Utf16String::from_utf8(WebDriver::json_clone(context, steps).release_value().serialized()).into_raw();
 }
 
-FlatPtr web_internals_devtools_log_table(Internals& internals, JSValue table_data)
+// NB: What DevTools lists when an object is expanded, which the steps of the Rust bindings list: the names of its own
+//     properties, and if asked for, the class of its prototype.
+FlatPtr web_internals_devtools_properties_text(void* context, DevToolsPropertiesSteps steps, bool with_prototype)
 {
-    return internals.devtools_log_table(table_data).into_raw();
+    WebView::DebuggerObjectProperties properties;
+    switch (steps(context, properties)) {
+    case DevToolsPropertiesError::None:
+        break;
+    case DevToolsPropertiesError::Prototype:
+        return "Unable to inspect object prototype"_utf16.into_raw();
+    case DevToolsPropertiesError::Properties:
+        return "Unable to inspect object properties"_utf16.into_raw();
+    case DevToolsPropertiesError::Property:
+        return "Unable to inspect object property"_utf16.into_raw();
+    case DevToolsPropertiesError::UnknownObject:
+        return "Unable to locate object"_utf16.into_raw();
+    }
+
+    JsonArray names;
+    for (auto const& property : properties.properties)
+        names.must_append(property.name.to_utf8());
+    if (!with_prototype)
+        return Utf16String::from_utf8(names.serialized()).into_raw();
+
+    JsonObject result;
+    result.set("properties"sv, move(names));
+    if (auto const& prototype = properties.prototype; prototype.has_value())
+        result.set("prototype"sv, prototype->type == WebView::DebuggerValueType::Object ? JsonValue { prototype->object_class } : JsonValue {});
+    return Utf16String::from_utf8(result.serialized()).into_raw();
 }
 }
 

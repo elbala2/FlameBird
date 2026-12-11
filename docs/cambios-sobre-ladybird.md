@@ -26,9 +26,13 @@ Aunque la idea es no tocar el motor, hay cambios pequeños en estas capas:
 - **Services**: `AudioServer` (volumen por pestaña: `set_playback_group_gain` en `AudioServerControl.ipc`, el mezclador
   y `Tabs`) y `Hub` (`HubServer.ipc`, `ConnectionFromUI`: el mensaje que lleva ese volumen).
 - **Base/res**: páginas `about:` (marca y ajustes de Tabs) y `tabler-icons.tsv` (nuevo).
-- **Meta**: identificador de aplicación `io.github.elbala2.FlameBird`, ficheros de escritorio, empaquetado (RPM,
+- **Meta**: el nombre del navegador (`LADYBIRD_BROWSER_NAME`, por defecto `FlameBird` en `cmake_options.cmake`), del que
+  sale `BROWSER_NAME`; identificador de aplicación `io.github.elbala2.FlameBird`, ficheros de escritorio, empaquetado (RPM,
   AppImage) y opciones de CMake.
 - **Tests**: `TestLocationEdit.cpp` (casos nuevos) y `TestNotificationFreedesktopArguments.cpp` (identificador).
+
+Los textos de la interfaz que nombran el navegador usan `BROWSER_NAME`, como en Ladybird: no hay que cambiarlos a mano
+y no dan conflictos al actualizar.
 
 Los cambios dentro de ficheros de Ladybird van marcados con comentarios `FlameBird:` (o `AD-HOC:` en LibWeb), así que
 `git grep -n "FlameBird"` los encuentra.

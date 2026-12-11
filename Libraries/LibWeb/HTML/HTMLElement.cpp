@@ -30,7 +30,6 @@
 #include <LibWeb/HTML/CustomElements/CustomElementDefinition.h>
 #include <LibWeb/HTML/CustomElements/CustomElementRegistry.h>
 #include <LibWeb/HTML/ElementInternals.h>
-#include <LibWeb/HTML/EventHandler.h>
 #include <LibWeb/HTML/HTMLAnchorElement.h>
 #include <LibWeb/HTML/HTMLBRElement.h>
 #include <LibWeb/HTML/HTMLBaseElement.h>
@@ -62,7 +61,6 @@
 #include <LibWeb/Layout/TextNode.h>
 #include <LibWeb/Namespace.h>
 #include <LibWeb/Page/Page.h>
-#include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/Painting/PaintFacts.h>
 #include <LibWeb/Selection/Selection.h>
 #include <LibWeb/UIEvents/EventNames.h>
@@ -173,6 +171,12 @@ bool HTMLElement::is_focusable() const
             && meets_focusable_area_rendering_requirements();
     }
 
+    // https://html.spec.whatwg.org/multipage/interaction.html#the-tabindex-attribute:the-select-element
+    // https://html.spec.whatwg.org/multipage/interaction.html#focusable-area
+    // https://html.spec.whatwg.org/multipage/semantics-other.html#concept-element-disabled
+    if (is<HTMLSelectElement>(*this))
+        return enabled() && meets_focusable_area_rendering_requirements();
+
     // NB: Whether dialog elements are generally focusable is up to the user agent, see the dialog focusing steps. They
     //     are focusable areas wherever they meet the rendering requirements.
     if (is<HTMLDialogElement>(*this))
@@ -218,6 +222,53 @@ void HTMLElement::set_inner_text(Utf16View const& text)
         DOM::RustFFI::rust_html_set_the_inner_text_steps(this, nullptr, reinterpret_cast<u16 const*>(text.utf16_span().data()), text.length_in_code_units());
 }
 
+static bool is_table_row_box(Layout::Node const& node)
+{
+    auto const* box = as_if<Layout::NodeWithStyle>(node);
+    return box && box->display().is_table_row();
+}
+
+static bool is_table_row_group_box(Layout::Node const& node)
+{
+    auto const* box = as_if<Layout::NodeWithStyle>(node);
+    if (!box || !box->display().is_internal())
+        return false;
+    return first_is_one_of(box->display().internal(), CSS::DisplayInternal::TableRowGroup, CSS::DisplayInternal::TableHeaderGroup, CSS::DisplayInternal::TableFooterGroup);
+}
+
+static bool is_followed_by_table_cell_box(Layout::Node const& cell)
+{
+    for (auto const* sibling = cell.next_sibling(); sibling; sibling = sibling->next_sibling()) {
+        auto const* box = as_if<Layout::NodeWithStyle>(*sibling);
+        // AD-HOC: The cells that complete a row shorter than its table hold no content, so they do not count, matching
+        //         other engines.
+        if (box && box->display().is_table_cell() && !box->is_missing_table_cell())
+            return true;
+    }
+    return false;
+}
+
+static bool is_followed_by_table_row_box(Layout::Node const& row)
+{
+    auto has_later_row = [](Layout::Node const& node) {
+        for (auto const* sibling = node.next_sibling(); sibling; sibling = sibling->next_sibling()) {
+            if (is_table_row_box(*sibling))
+                return true;
+            if (is_table_row_group_box(*sibling)) {
+                for (auto const* child = sibling->first_child(); child; child = child->next_sibling()) {
+                    if (is_table_row_box(*child))
+                        return true;
+                }
+            }
+        }
+        return false;
+    };
+    if (has_later_row(row))
+        return true;
+    auto const* parent = row.parent();
+    return parent && is_table_row_group_box(*parent) && has_later_row(*parent);
+}
+
 // https://html.spec.whatwg.org/multipage/dom.html#rendered-text-collection-steps
 // NB: libweb_rust runs the steps, and reads what they need from the layout node of each node here.
 void HTMLElement::rust_rendered_text_box(void const* read, DOM::Node* node, DOM::RustFFI::RenderedTextBox* rendered_box)
@@ -250,6 +301,8 @@ void HTMLElement::rust_rendered_text_box(void const* read, DOM::Node* node, DOM:
     auto display = style_node.display();
     set_flag(DOM::RustFFI::RENDERED_TEXT_BOX_TABLE_CELL, display.is_table_cell());
     set_flag(DOM::RustFFI::RENDERED_TEXT_BOX_TABLE_ROW, display.is_table_row());
+    set_flag(DOM::RustFFI::RENDERED_TEXT_BOX_NOT_LAST_TABLE_CELL, display.is_table_cell() && is_followed_by_table_cell_box(*layout_node));
+    set_flag(DOM::RustFFI::RENDERED_TEXT_BOX_NOT_LAST_TABLE_ROW, display.is_table_row() && is_followed_by_table_row_box(*layout_node));
     set_flag(DOM::RustFFI::RENDERED_TEXT_BOX_BLOCK_LEVEL_OR_TABLE_CAPTION, display.is_block_outside() || display.is_table_caption());
 }
 
@@ -336,17 +389,6 @@ GC::Ptr<DOM::Element> HTMLElement::scroll_parent() const
     return nullptr;
 }
 
-// https://drafts.csswg.org/cssom-view-1/#dom-htmlelement-offsetparent
-// NB: libweb_rust runs the steps, see Rust/src/html/offset_parent.rs.
-GC::Ptr<DOM::Element> HTMLElement::offset_parent() const
-{
-    // NOTE: We have to ensure that the layout is up-to-date before querying the layout tree.
-    Layout::ForcedReadScope read { document() };
-    const_cast<DOM::Document&>(document()).update_layout_if_needed_for_node(*this, DOM::UpdateLayoutReason::HTMLElementOffsetParent);
-    Layout::BegunRead const* begun_read = read;
-    return static_cast<DOM::Element*>(const_cast<DOM::Node*>(DOM::RustFFI::rust_html_offset_parent(this, begun_read)));
-}
-
 bool HTMLElement::rust_offset_parent_step(void const* read, DOM::Node* node, DOM::RustFFI::OffsetParentStep step)
 {
     auto const& element = as<DOM::Element>(*node);
@@ -374,150 +416,6 @@ bool HTMLElement::rust_offset_parent_step(void const* read, DOM::Node* node, DOM
         return layout_node && (layout_node->is_positioned() || layout_node->establishes_an_absolute_positioning_containing_block());
     }
     VERIFY_NOT_REACHED();
-}
-
-// NB: Sticky positioning moves a box by an offset that depends on the scroll position and is resolved after layout, so
-//     it is added to the box's position separately.
-static CSSPixelPoint sticky_offset_of(Layout::Node const& layout_node)
-{
-    if (!Painting::has_sticky_positioned_inclusive_ancestor(layout_node))
-        return {};
-    return Painting::accumulated_sticky_offset(layout_node);
-}
-
-// https://www.w3.org/TR/cssom-view-1/#dom-htmlelement-offsettop
-int HTMLElement::offset_top() const
-{
-    // 1. If the element is the HTML body element or does not have any associated CSS layout box
-    //    return zero and terminate this algorithm.
-    if (is<HTML::HTMLBodyElement>(*this))
-        return 0;
-
-    // NOTE: Ensure that layout is up-to-date before looking at metrics.
-    Layout::ForcedReadScope read { document() };
-    const_cast<DOM::Document&>(document()).update_layout_if_needed_for_node(*this, DOM::UpdateLayoutReason::HTMLElementOffsetTop);
-
-    auto const* layout_node = principal_layout_node(read);
-    if (!layout_node || !Painting::has_committed_box(*layout_node))
-        return 0;
-
-    // INTEROP: The result is rounded to the nearest integer rather than truncated, as browsers do.
-    CSSPixels top_border_edge_of_element = Painting::absolute_border_box_rect(*layout_node).y() + sticky_offset_of(*layout_node).y();
-
-    // 2. If the offsetParent of the element is null
-    //    return the y-coordinate of the top border edge of the first CSS layout box associated with the element,
-    //    relative to the initial containing block origin,
-    //    ignoring any transforms that apply to the element and its ancestors, and terminate this algorithm.
-    auto offset_parent = this->offset_parent();
-    auto const* offset_parent_layout_node = offset_parent ? offset_parent->layout_node(read) : nullptr;
-    if (!offset_parent_layout_node || !Painting::has_committed_box(*offset_parent_layout_node)) {
-        return round(CSS::unscaled(top_border_edge_of_element, CSS::effective_zoom(*layout_node))).to_int();
-    }
-
-    // 3. Return the result of subtracting the y-coordinate of the top padding edge
-    //    of the first box associated with the offsetParent of the element
-    //    from the y-coordinate of the top border edge of the first box associated with the element,
-    //    relative to the initial containing block origin,
-    //    ignoring any transforms that apply to the element and its ancestors.
-
-    // NOTE: We give special treatment to the body element to match other browsers.
-    //       Spec bug: https://github.com/w3c/csswg-drafts/issues/10549
-
-    CSSPixels top_padding_edge_of_offset_parent;
-    if (offset_parent->is_html_body_element() && !Painting::is_positioned(*offset_parent_layout_node)) {
-        top_padding_edge_of_offset_parent = 0;
-    } else {
-        top_padding_edge_of_offset_parent = Painting::absolute_padding_box_rect(*offset_parent_layout_node).y() + sticky_offset_of(*offset_parent_layout_node).y();
-    }
-    return round(CSS::unscaled(top_border_edge_of_element - top_padding_edge_of_offset_parent, CSS::effective_zoom(*layout_node))).to_int();
-}
-
-// https://www.w3.org/TR/cssom-view-1/#dom-htmlelement-offsetleft
-int HTMLElement::offset_left() const
-{
-    // 1. If the element is the HTML body element or does not have any associated CSS layout box return zero and terminate this algorithm.
-    if (is<HTML::HTMLBodyElement>(*this))
-        return 0;
-
-    // NOTE: Ensure that layout is up-to-date before looking at metrics.
-    Layout::ForcedReadScope read { document() };
-    const_cast<DOM::Document&>(document()).update_layout_if_needed_for_node(*this, DOM::UpdateLayoutReason::HTMLElementOffsetLeft);
-
-    auto const* layout_node = principal_layout_node(read);
-    if (!layout_node || !Painting::has_committed_box(*layout_node))
-        return 0;
-
-    // INTEROP: The result is rounded to the nearest integer rather than truncated, as browsers do.
-    CSSPixels left_border_edge_of_element = Painting::absolute_border_box_rect(*layout_node).x() + sticky_offset_of(*layout_node).x();
-
-    // 2. If the offsetParent of the element is null
-    //    return the x-coordinate of the left border edge of the first CSS layout box associated with the element,
-    //    relative to the initial containing block origin,
-    //    ignoring any transforms that apply to the element and its ancestors, and terminate this algorithm.
-    auto offset_parent = this->offset_parent();
-    auto const* offset_parent_layout_node = offset_parent ? offset_parent->layout_node(read) : nullptr;
-    if (!offset_parent_layout_node || !Painting::has_committed_box(*offset_parent_layout_node)) {
-        return round(CSS::unscaled(left_border_edge_of_element, CSS::effective_zoom(*layout_node))).to_int();
-    }
-
-    // 3. Return the result of subtracting the x-coordinate of the left padding edge
-    //    of the first CSS layout box associated with the offsetParent of the element
-    //    from the x-coordinate of the left border edge of the first CSS layout box associated with the element,
-    //    relative to the initial containing block origin,
-    //    ignoring any transforms that apply to the element and its ancestors.
-
-    // NOTE: We give special treatment to the body element to match other browsers.
-    //       Spec bug: https://github.com/w3c/csswg-drafts/issues/10549
-
-    CSSPixels left_padding_edge_of_offset_parent;
-    if (offset_parent->is_html_body_element() && !Painting::is_positioned(*offset_parent_layout_node)) {
-        left_padding_edge_of_offset_parent = 0;
-    } else {
-        left_padding_edge_of_offset_parent = Painting::absolute_padding_box_rect(*offset_parent_layout_node).x() + sticky_offset_of(*offset_parent_layout_node).x();
-    }
-    return round(CSS::unscaled(left_border_edge_of_element - left_padding_edge_of_offset_parent, CSS::effective_zoom(*layout_node))).to_int();
-}
-
-// https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetwidth
-int HTMLElement::offset_width() const
-{
-    // NOTE: Ensure that layout is up-to-date before looking at metrics.
-    Layout::ForcedReadScope read { document() };
-    auto const* layout_node = const_cast<DOM::Document&>(document()).box_whose_committed_size_answers_read(*this, DOM::UpdateLayoutReason::HTMLElementOffsetWidth, read);
-    if (!layout_node)
-        layout_node = principal_layout_node(read);
-
-    // 1. If the element does not have any associated box return zero and terminate this algorithm.
-    if (!layout_node || !Painting::has_committed_box(*layout_node))
-        return 0;
-
-    // 2. Return the unscaled width of the axis-aligned bounding box of the border boxes of all fragments generated by
-    //    the element’s principal box, ignoring any transforms that apply to the element and its ancestors.
-    //
-    //    If the element’s principal box is an inline-level box which was "split" by a block-level descendant, also
-    //    include fragments generated by the block-level descendants, unless they are zero width or height.
-    return round(CSS::unscaled(Painting::border_box_rect_of_fragments(*layout_node).width(), CSS::effective_zoom(*layout_node))).to_int();
-}
-
-// https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetheight
-int HTMLElement::offset_height() const
-{
-    // NOTE: Ensure that layout is up-to-date before looking at metrics.
-    Layout::ForcedReadScope read { document() };
-    auto const* layout_node = const_cast<DOM::Document&>(document()).box_whose_committed_size_answers_read(*this, DOM::UpdateLayoutReason::HTMLElementOffsetHeight, read);
-    if (!layout_node)
-        layout_node = principal_layout_node(read);
-
-    // 1. If the element does not have any associated box return zero and terminate this algorithm.
-    if (!layout_node || !Painting::has_committed_box(*layout_node))
-        return 0;
-
-    // 2. Return the unscaled height of the axis-aligned bounding box of the border boxes of all fragments generated by
-    //    the element’s principal box, ignoring any transforms that apply to the element and its ancestors.
-    //
-    //    If the element’s principal box is an inline-level box which was "split" by a block-level descendant, also
-    //    include fragments generated by the block-level descendants, unless they are zero width or height.
-    return round(CSS::unscaled(Painting::border_box_rect_of_fragments(*layout_node).height(), CSS::effective_zoom(*layout_node))).to_int();
 }
 
 void HTMLElement::attribute_changed(Utf16FlyString const& name, Optional<Utf16String> const& old_value, Optional<Utf16String> const& value, Optional<Utf16FlyString> const& namespace_)
@@ -558,15 +456,8 @@ void HTMLElement::attribute_changed(Utf16FlyString const& name, Optional<Utf16St
     }
 
     // 1. If namespace is not null, or localName is not the name of an event handler content attribute on element, then return.
-    if (!namespace_.has_value() && name.view().starts_with(u"on"sv)) {
-#undef __ENUMERATE
-#define __ENUMERATE(attribute_name, event_name)               \
-    if (name == HTML::AttributeNames::attribute_name) {       \
-        element_event_handler_attribute_changed(name, value); \
-    }
-        ENUMERATE_GLOBAL_EVENT_HANDLERS(__ENUMERATE)
-#undef __ENUMERATE
-    }
+    if (!namespace_.has_value() && name.view().starts_with(u"on"sv))
+        element_event_handler_attribute_changed(name, value);
 
     [&]() {
         // https://html.spec.whatwg.org/multipage/popover.html#the-popover-attribute:concept-element-attributes-change-ext
@@ -1079,6 +970,9 @@ void HTMLElement::did_receive_focus()
         return;
     }
 
+    if (auto* select = as_if<HTMLSelectElement>(*this))
+        forget_select_type_ahead(*select);
+
     if (!first_is_one_of(content_editable_state(), ContentEditableState::True, ContentEditableState::PlaintextOnly))
         return;
 
@@ -1206,19 +1100,9 @@ void HTMLElement::moved_from(IsSubtreeRoot is_subtree_root, GC::Ptr<DOM::Node> o
     }
 }
 
-bool HTMLElement::draggable() const
-{
-    return DOM::RustFFI::rust_html_draggable(this);
-}
-
 bool HTMLElement::spellcheck() const
 {
     return DOM::RustFFI::rust_html_spellcheck(this);
-}
-
-bool HTMLElement::writing_suggestions_are_false() const
-{
-    return DOM::RustFFI::rust_html_writing_suggestions_are_false(this);
 }
 
 HTMLElement::AutocorrectionState HTMLElement::used_autocorrection_state() const
@@ -1263,6 +1147,19 @@ static GC::Ref<CSS::CSSStyleProperties> slider_track_style_without_native_appear
 
 void HTMLElement::computed_properties_changed()
 {
+    // NB: libweb_rust keeps the shadow tree of a select element, whose chevron icon is hidden where its appearance is
+    //     none, see Rust/src/html/select_rendering.rs.
+    if (auto* select = as_if<HTMLSelectElement>(*this)) {
+        if (!select_core(*select).chevron_icon_element)
+            return;
+        auto style = computed_style();
+        VERIFY(style);
+        bool hide_chevron_icon = style->appearance() == CSS::Appearance::None;
+        if (hide_chevron_icon != static_cast<bool>(select_core(*select).flags & DOM::RustFFI::SELECT_CHEVRON_ICON_HIDDEN))
+            DOM::RustFFI::rust_html_select_appearance_changed(this, hide_chevron_icon);
+        return;
+    }
+
     // NB: libweb_rust keeps the shadow trees of progress and meter elements, see Rust/src/html/gauges.rs.
     if (!is<HTMLMeterElement>(*this) && !is<HTMLProgressElement>(*this))
         return;
@@ -1293,17 +1190,6 @@ void HTMLElement::update_slider_track_style(DOM::Element& slider_track) const
         slider_track.set_inline_style(nullptr);
     else
         set_own_inline_style(slider_track, slider_track_style_without_native_appearance());
-}
-
-GC::Ptr<DOM::EventTarget> HTMLElement::global_event_handlers_to_event_target(Utf16FlyString const& event_name)
-{
-    // NB: The event handlers of the Window-reflecting body element event handler set on a body or frameset element,
-    //     the one that document.body returns, are those of the window of its node document.
-    // AD-HOC: This is the window of the node document even where that document is not active, which determining the
-    //         target of an event handler has no target for.
-    if ((is<HTMLBodyElement>(*this) || is<HTMLFrameSetElement>(*this)) && DOM::is_window_reflecting_body_element_event_handler(event_name))
-        return document().window();
-    return *this;
 }
 
 void assign_slottables_if_needed(HTMLSlotElement const& slot)

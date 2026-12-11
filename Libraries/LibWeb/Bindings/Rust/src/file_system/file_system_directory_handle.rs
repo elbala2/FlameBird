@@ -9,15 +9,16 @@
 use core::cell::RefCell;
 use std::rc::Rc;
 
-use libjs_rust::api::{Gc, Object, Realm, Trace, Value};
+use libjs_rust::api::{Gc, Realm, Trace, Value};
 
 use crate::bindings::async_iterable::{AsyncIterable, END_OF_ITERATION, pair_iteration_result};
 use crate::bindings::conversions::{ToJs, UsvString, sequence_to_js};
 use crate::bindings::global_object::relevant_global_object;
 use crate::bindings::interface::{Inherits, Wrappable, allocate};
-use crate::bindings::promise::{WebIdlPromise, create_promise};
+use crate::bindings::promise::create_promise;
 use crate::bindings::structured_data::{Serializable, SerializationReader, SerializationWriter};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
+use crate::bindings::{Exception, WebIdlResult};
 use crate::file_system::entry::{
     FileSystemError, FileSystemHandleKind, FileSystemLocator, get_child_entry, is_valid_file_name, next_child_entry,
     remove_child_entry,
@@ -70,7 +71,7 @@ enum Rejection {
 }
 
 impl Rejection {
-    fn into_exception(self, cx: &CallContext) -> Exception {
+    fn into_exception(self, cx: &BrandedCallContext<'_>) -> Exception {
         match self {
             Self::InvalidName => Exception::type_error("The name is not a valid file name"),
             Self::Error(error) => exception_for(cx, error),
@@ -80,7 +81,7 @@ impl Rejection {
 
 /// A new FileSystemFileHandle or FileSystemDirectoryHandle for the locator, in the realm of the context, as a JS
 /// value.
-fn create_handle(cx: &CallContext, locator: FileSystemLocator) -> WebIdlResult<Value> {
+fn create_handle(cx: &BrandedCallContext<'_>, locator: FileSystemLocator) -> WebIdlResult<Value> {
     Ok(match locator.kind {
         FileSystemHandleKind::File => {
             allocate(cx.vm(), |_| FileSystemFileHandle::new(cx.realm(), locator)).to_js(cx)?
@@ -102,12 +103,12 @@ impl FileSystemDirectoryHandle {
     }
 
     // https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-getfilehandle
-    pub(crate) fn get_file_handle(
+    pub(crate) fn get_file_handle<'w>(
         &self,
-        cx: &mut CallContext,
+        cx: &mut BrandedCallContext<'w>,
         name: UsvString,
         options: FileSystemGetFileOptions,
-    ) -> WebIdlResult<WebIdlPromise> {
+    ) -> WebIdlResult<world::Promise<'w>> {
         // 1. Let result be a new promise.
         // 2. Let realm be this's relevant Realm.
         let result = create_promise(cx.vm(), self.handle.realm());
@@ -166,25 +167,26 @@ impl FileSystemDirectoryHandle {
                 // 10. Append child to entry's children.
                 // 11. If creating child in the underlying file system throws an exception, reject result with that
                 //     exception and abort these steps.
-                let child_locator = child_locator.map_err(|rejection| rejection.into_exception(cx))?;
+                let child_locator =
+                    child_locator.map_err(|rejection| cx.with_brand(|cx| rejection.into_exception(cx)))?;
 
                 // 12. Resolve result with the result of creating a child FileSystemFileHandle with locator
                 //     and child's name in realm.
-                create_handle(cx, child_locator)
+                cx.with_brand(|cx| create_handle(cx, child_locator))
             },
         );
 
         // 6. Return result.
-        Ok(result)
+        Ok(StoredPromise::from(result).load(cx))
     }
 
     // https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-getdirectoryhandle
-    pub(crate) fn get_directory_handle(
+    pub(crate) fn get_directory_handle<'w>(
         &self,
-        cx: &mut CallContext,
+        cx: &mut BrandedCallContext<'w>,
         name: UsvString,
         options: FileSystemGetDirectoryOptions,
-    ) -> WebIdlResult<WebIdlPromise> {
+    ) -> WebIdlResult<world::Promise<'w>> {
         // 1. Let result be a new promise.
         // 2. Let realm be this's relevant Realm.
         let result = create_promise(cx.vm(), self.handle.realm());
@@ -242,25 +244,26 @@ impl FileSystemDirectoryHandle {
                 // 9. Append child to entry's children.
                 // 10. If creating child in the underlying file system throws an exception, reject result with that
                 //     exception and abort these steps.
-                let child_locator = child_locator.map_err(|rejection| rejection.into_exception(cx))?;
+                let child_locator =
+                    child_locator.map_err(|rejection| cx.with_brand(|cx| rejection.into_exception(cx)))?;
 
                 // 11. Resolve result with the result of creating a child FileSystemDirectoryHandle with locator
                 //     and child's name in realm.
-                create_handle(cx, child_locator)
+                cx.with_brand(|cx| create_handle(cx, child_locator))
             },
         );
 
         // 6. Return result.
-        Ok(result)
+        Ok(StoredPromise::from(result).load(cx))
     }
 
     // https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-removeentry
-    pub(crate) fn remove_entry(
+    pub(crate) fn remove_entry<'w>(
         &self,
-        cx: &mut CallContext,
+        cx: &mut BrandedCallContext<'w>,
         name: UsvString,
         options: FileSystemRemoveOptions,
-    ) -> WebIdlResult<WebIdlPromise> {
+    ) -> WebIdlResult<world::Promise<'w>> {
         // 1. Let result be a new promise.
         let result = create_promise(cx.vm(), self.handle.realm());
 
@@ -308,21 +311,21 @@ impl FileSystemDirectoryHandle {
                 //            that exception and abort these steps.
                 //         4. Resolve result with undefined.
                 // 5. Reject result with a "NotFoundError" DOMException.
-                removed.map_err(|rejection| rejection.into_exception(cx))?;
+                removed.map_err(|rejection| cx.with_brand(|cx| rejection.into_exception(cx)))?;
                 Ok(Value::UNDEFINED)
             },
         );
 
         // 5. Return result.
-        Ok(result)
+        Ok(StoredPromise::from(result).load(cx))
     }
 
     // https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-resolve
-    pub(crate) fn resolve(
+    pub(crate) fn resolve<'w>(
         &self,
-        cx: &mut CallContext,
+        cx: &mut BrandedCallContext<'w>,
         possible_descendant: AnyFileSystemHandle,
-    ) -> WebIdlResult<WebIdlPromise> {
+    ) -> WebIdlResult<world::Promise<'w>> {
         // The resolve(possibleDescendant) method steps are to return the result of resolving possibleDescendant's
         // locator relative to this's locator.
 
@@ -343,23 +346,23 @@ impl FileSystemDirectoryHandle {
                     return Ok(Value::NULL);
                 };
                 Ok(sequence_to_js(cx, relative_path, |item| {
-                    UsvString::from_utf8(&item).to_js(cx)
+                    cx.with_brand(|cx| UsvString::from_utf8(&item).to_js(cx))
                 })?)
             },
         );
 
         // 3. Return result.
-        Ok(result)
+        Ok(StoredPromise::from(result).load(cx))
     }
 
     // https://fs.spec.whatwg.org/#filesystemdirectoryhandle-asynchronous-iterator-initialization-steps
     pub(crate) fn asynchronous_iterator_initialization_steps(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
     ) -> WebIdlResult<FileSystemDirectoryHandleIteratorState> {
         // 1. Set iterator's past results to an empty set.
         Ok(FileSystemDirectoryHandleIteratorState {
-            global: relevant_global_object(self),
+            global_realm: relevant_global_object(self).shape().realm(),
             locator: self.handle.queued_locator(),
             last_result: Rc::new(RefCell::new(None)),
         })
@@ -369,8 +372,8 @@ impl FileSystemDirectoryHandle {
 /// The state of an asynchronous iterator of a FileSystemDirectoryHandle, with what it needs of its target.
 #[derive(Trace)]
 pub(crate) struct FileSystemDirectoryHandleIteratorState {
-    /// The relevant global object of the handle.
-    global: Gc<Object>,
+    /// The realm of the relevant global object of the handle.
+    global_realm: Gc<Realm>,
     /// The locator of the handle.
     #[gc(untraced)]
     locator: QueuedLocator,
@@ -385,9 +388,9 @@ impl AsyncIterable for FileSystemDirectoryHandle {
 
     // https://fs.spec.whatwg.org/#filesystemdirectoryhandle-get-the-next-iteration-result
     fn get_the_next_iteration_result(
-        cx: &CallContext,
+        cx: &BrandedCallContext<'_>,
         iterator: &FileSystemDirectoryHandleIteratorState,
-    ) -> WebIdlPromise {
+    ) -> StoredPromise {
         // 1. Let promise be a new promise.
         let promise = create_promise(cx.vm(), cx.realm());
 
@@ -395,7 +398,7 @@ impl AsyncIterable for FileSystemDirectoryHandle {
         enqueue_steps(
             cx.vm(),
             promise,
-            iterator.global,
+            iterator.global_realm.global_object(),
             (iterator.locator.clone(), iterator.last_result.clone()),
             |environment, (locator, last_result)| {
                 // 1. Let directory be the result of locating an entry given handle's locator.
@@ -419,7 +422,7 @@ impl AsyncIterable for FileSystemDirectoryHandle {
                 //     1. Assert: directory is a directory entry.
                 // 3. Let child be a file system entry in directory's children, such that child's name is not contained
                 //    in iterator's past results, or null if no such entry exists.
-                let child = child.map_err(|error| exception_for(cx, error))?;
+                let child = child.map_err(|error| cx.with_brand(|cx| exception_for(cx, error)))?;
 
                 // 4. If child is null, resolve promise with undefined and abort these steps.
                 // NB: The promise is resolved with end of iteration, which is what ends the iteration.
@@ -434,8 +437,8 @@ impl AsyncIterable for FileSystemDirectoryHandle {
                 // 7. Otherwise:
                 //     1. Let result be the result of creating a child FileSystemDirectoryHandle with handle's locator
                 //        and child's name in handle's relevant Realm.
-                let name = UsvString::from_utf8(&name).to_js(cx)?;
-                let result = create_handle(cx, child_locator)?;
+                let name = cx.with_brand(|cx| UsvString::from_utf8(&name).to_js(cx))?;
+                let result = cx.with_brand(|cx| create_handle(cx, child_locator))?;
 
                 // 8. Resolve promise with (child's name, result).
                 Ok(pair_iteration_result(cx, name, result))
@@ -443,14 +446,14 @@ impl AsyncIterable for FileSystemDirectoryHandle {
         );
 
         // 3. Return promise.
-        promise
+        promise.into()
     }
 
     fn asynchronous_iterator_return(
-        _: &CallContext,
+        _: &BrandedCallContext<'_>,
         _: &FileSystemDirectoryHandleIteratorState,
         _: Value,
-    ) -> WebIdlPromise {
+    ) -> StoredPromise {
         unreachable!("FileSystemDirectoryHandle defines no asynchronous iterator return algorithm")
     }
 }
@@ -461,7 +464,7 @@ impl AsyncIterable for FileSystemDirectoryHandle {
 impl Serializable for FileSystemDirectoryHandle {
     fn serialization_steps(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         serialized: &mut SerializationWriter,
         _for_storage: bool,
     ) -> WebIdlResult<()> {
@@ -469,7 +472,7 @@ impl Serializable for FileSystemDirectoryHandle {
         Ok(())
     }
 
-    fn deserialization_steps(cx: &mut CallContext, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
+    fn deserialization_steps(cx: &BrandedCallContext<'_>, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
         Ok(Self {
             handle: FileSystemHandle::deserialize(cx, serialized, Some(FileSystemHandleKind::Directory))?,
         })

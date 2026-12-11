@@ -199,13 +199,13 @@ void HubConnection::view_open_new_view(u64 view_id, u64 new_view_id, Hub::ViewSt
         async_destroy_view(new_view_id);
 }
 
-void HubConnection::view_favicon_change(u64 view_id, Optional<Gfx::ShareableBitmap> favicon)
+void HubConnection::view_favicon_change(u64 view_id, Optional<Gfx::ShareableBitmap> favicon, Optional<URL::URL> icon_url, Vector<URL::URL> redirect_sources)
 {
     auto* view = RemoteView::find(view_id);
     if (!view)
         return;
     if (favicon.has_value() && favicon->is_valid())
-        view->did_change_favicon(*favicon->bitmap());
+        view->did_change_favicon(*favicon->bitmap(), icon_url, redirect_sources);
     else
         view->did_change_favicon({});
     if (!view->on_favicon_change)
@@ -409,10 +409,10 @@ void HubConnection::app_display_openssl_mismatch(String curl_openssl_version, St
     Application::the().display_openssl_mismatch(curl_openssl_version, linked_openssl_version);
 }
 
-void HubConnection::app_display_update_check_result([[maybe_unused]] WebView::UpdateCheckResult::Kind kind, [[maybe_unused]] Optional<String> version, [[maybe_unused]] WebView::InstallMethod install_method, [[maybe_unused]] WebView::UpdateCheckTrigger trigger)
+void HubConnection::app_display_update_check_result([[maybe_unused]] WebView::UpdateCheckResult::Kind kind, [[maybe_unused]] Optional<String> version, [[maybe_unused]] Optional<URL::URL> release_notes, [[maybe_unused]] WebView::InstallMethod install_method, [[maybe_unused]] WebView::UpdateCheckTrigger trigger)
 {
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-    Application::the().display_update_check_result(kind, version, install_method, trigger);
+    Application::the().display_update_check_result(kind, version, release_notes, install_method, trigger);
 #endif
 }
 

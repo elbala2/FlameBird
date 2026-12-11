@@ -8,6 +8,8 @@
 #include <AK/NeverDestroyed.h>
 #include <AK/Optional.h>
 #include <AK/TypeCasts.h>
+#include <LibWeb/Bindings/WrapperWorld.h>
+#include <LibWeb/ContentSecurityPolicy/BlockingAlgorithms.h>
 #include <LibWeb/DOM/BindingsGlue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
@@ -27,6 +29,9 @@
 
 namespace Web::DOM {
 
+// Defined in Bindings/Rust/src/dom/event_handlers.rs.
+extern "C" WebIDL::CallbackType* web_dom_create_event_handler_listener_callback(WebIDL::CallbackType* event_handler_value, HTML::EnvironmentSettingsObject*, Bindings::WrapperWorld* other_world);
+
 // NB: Step 13 of inner invoke, which the Rust bindings implement in
 //     Libraries/LibWeb/Bindings/Rust/src/dom/event_listener_invocation.rs.
 extern "C" bool web_dom_invoke_event_listener(WebIDL::CallbackType&, Event&);
@@ -35,6 +40,11 @@ extern "C" bool web_dom_invoke_event_listener(WebIDL::CallbackType&, Event&);
 //     currentTarget's relevant global object. The Rust bindings find it in
 //     Libraries/LibWeb/Bindings/Rust/src/dom/event_listener_invocation.rs.
 extern "C" EventTarget* web_dom_current_target_global(WebIDL::CallbackType&, Event&);
+
+// NB: Whether the listener's callback is of the wrapper world of an event that is for one world, given the object of
+//     the interface implemented in Rust that owns the event, which the Rust bindings find the world in, in
+//     Libraries/LibWeb/Bindings/Rust/src/dom/event_listener_invocation.rs.
+extern "C" bool web_dom_listener_is_of_world_of_event(WebIDL::CallbackType&, Bindings::RustInterfaceCell* error_event, Bindings::RustInterfaceCell* promise_rejection_event);
 
 // https://dom.spec.whatwg.org/#concept-event-listener-invoke
 static Optional<Utf16FlyString> legacy_event_type_for_event_type(Utf16FlyString const& event_type)
@@ -84,14 +94,19 @@ static void run_listener(Event& event, DOMEventListener& listener, bool invocati
     // 9. Let currentEvent be undefined.
     Event* current_event = nullptr;
 
+    // NB: Each world has a current event of its own, see Window::m_current_event_of_other_worlds.
+    GC::Ptr<Bindings::WrapperWorld> listener_world;
+
     // 10. If listenerGlobal is a Window object:
     if (listener_window) {
+        listener_world = Bindings::wrapper_world_from_callback(callback);
+
         // 1. Set currentEvent to listenerGlobal's current event.
-        current_event = listener_window->current_event();
+        current_event = listener_window->current_event(*listener_world);
 
         // 2. If invocationTargetInShadowTree is false, then set listenerGlobal's current event to event.
         if (!invocation_target_in_shadow_tree)
-            listener_window->set_current_event(&event);
+            listener_window->set_current_event(*listener_world, &event);
     }
 
     // 11. If listener’s passive is true, then set event’s in passive listener flag.
@@ -114,7 +129,7 @@ static void run_listener(Event& event, DOMEventListener& listener, bool invocati
 
     // 15. If listenerGlobal is a Window object, then set listenerGlobal's current event to currentEvent.
     if (listener_window)
-        listener_window->set_current_event(current_event);
+        listener_window->set_current_event(*listener_world, current_event);
 }
 
 // The callbacks of the dispatch in libweb_rust, see Rust/src/dom/dispatch.rs.
@@ -122,6 +137,13 @@ struct RustEventHooks {
     static void run_listener(Event* event, DOMEventListener* listener, bool invocation_target_in_shadow_tree, bool* legacy_output_did_listeners_throw)
     {
         DOM::run_listener(*event, *listener, invocation_target_in_shadow_tree, *legacy_output_did_listeners_throw);
+    }
+
+    static bool listener_is_of_world_of_event(Event* event, DOMEventListener* listener)
+    {
+        auto* error_event = event->rust_event_owner(Bindings::InterfaceName::ErrorEvent);
+        auto* promise_rejection_event = error_event ? nullptr : event->rust_event_owner(Bindings::InterfaceName::PromiseRejectionEvent);
+        return web_dom_listener_is_of_world_of_event(listener->callback->callback(), error_event, promise_rejection_event);
     }
 
     static void event_listener_list_changed(EventTarget* target, DOMEventListener* listener, bool added)
@@ -160,25 +182,62 @@ struct RustEventHooks {
         UIEvents::set_target_of_coalesced_events(*event);
     }
 
-    static void run_legacy_pre_activation_behavior(EventTarget* activation_target)
-    {
-        activation_target->legacy_pre_activation_behavior();
-    }
-
     static void run_activation_behavior(Event* event, EventTarget* activation_target)
     {
         activation_target->activation_behavior(*event);
-        activation_target->legacy_cancelled_activation_behavior_was_not_called();
     }
 
-    static void run_legacy_canceled_activation_behavior(EventTarget* activation_target)
+    // Steps 4 and 5 of https://html.spec.whatwg.org/multipage/webappapis.html#activate-an-event-handler
+    static DOMEventListener* create_event_handler_listener(EventTarget* target, size_t name, void* raw_value, void* other_world)
     {
-        activation_target->legacy_cancelled_activation_behavior();
+        // 4. Let callback be the result of creating a Web IDL EventListener instance representing a reference to a
+        //    function of one argument that executes the steps of the event handler processing algorithm, given
+        //    eventTarget, name, and its argument.
+        // NB: The Rust bindings create the callback, in Libraries/LibWeb/Bindings/Rust/src/dom/event_handlers.rs, in the
+        //     realm of the event handler's value if that is a callback, and otherwise in the realm of the relevant settings
+        //     object of the document of eventTarget, an element or a Window, whose handler is uncompiled.
+        auto* value = static_cast<WebIDL::CallbackType*>(raw_value);
+        HTML::EnvironmentSettingsObject* settings_object = nullptr;
+        if (!value) {
+            if (auto* node = as_if<Node>(*target))
+                settings_object = &node->document().relevant_settings_object();
+            else
+                settings_object = &as<HTML::Window>(*target).associated_document().relevant_settings_object();
+        }
+        auto& callback = *web_dom_create_event_handler_listener_callback(value, settings_object, static_cast<Bindings::WrapperWorld*>(other_world));
+
+        // 5. Let listener be a new event listener whose type is the event handler event type corresponding to
+        //    eventHandler and callback is callback.
+        auto listener = GC::Heap::the().allocate<DOMEventListener>();
+        listener->type = Utf16FlyString::from_raw(name);
+        listener->callback = IDLEventListener::create(callback);
+        return listener.ptr();
+    }
+
+    static bool inline_event_handler_is_blocked(Node* element, size_t value)
+    {
+        auto blocked = ContentSecurityPolicy::should_elements_inline_type_behavior_be_blocked_by_content_security_policy(
+                           as<Element>(*element),
+                           ContentSecurityPolicy::Directives::Directive::InlineType::ScriptAttribute,
+                           Utf16String::from_raw(value))
+            == ContentSecurityPolicy::Directives::Directive::Result::Blocked;
+        if (blocked)
+            dbgln("EventTarget: Refusing to add inline event handler as it violates the Content Security Policy.");
+        return blocked;
+    }
+
+    static EventTarget* window_of_document(Node* document, RustFFI::WindowOfDocument which)
+    {
+        auto& node_document = as<Document>(*document);
+        if (which == RustFFI::WindowOfDocument::IfActive && !node_document.is_active())
+            return nullptr;
+        return node_document.window().ptr();
     }
 };
 
 static constexpr RustFFI::EventHooks s_rust_event_hooks {
     .run_listener = RustEventHooks::run_listener,
+    .listener_is_of_world_of_event = RustEventHooks::listener_is_of_world_of_event,
     .event_listener_list_changed = RustEventHooks::event_listener_list_changed,
     .set_event_type = RustEventHooks::set_event_type,
     .get_the_parent = RustEventHooks::get_the_parent,
@@ -186,9 +245,10 @@ static constexpr RustFFI::EventHooks s_rust_event_hooks {
     .is_disabled_form_control = RustEventHooks::is_disabled_form_control,
     .set_touch_target_list = RustEventHooks::set_touch_target_list,
     .set_target_of_coalesced_events = RustEventHooks::set_target_of_coalesced_events,
-    .run_legacy_pre_activation_behavior = RustEventHooks::run_legacy_pre_activation_behavior,
     .run_activation_behavior = RustEventHooks::run_activation_behavior,
-    .run_legacy_canceled_activation_behavior = RustEventHooks::run_legacy_canceled_activation_behavior,
+    .create_event_handler_listener = RustEventHooks::create_event_handler_listener,
+    .inline_event_handler_is_blocked = RustEventHooks::inline_event_handler_is_blocked,
+    .window_of_document = RustEventHooks::window_of_document,
 };
 
 static struct RustEventHooksRegistration {

@@ -38,6 +38,7 @@
 #include <LibWebView/CanonicalWindow.h>
 #include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/CookieJar.h>
+#include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/FileSystemStore.h>
 #include <LibWebView/GamepadManager.h>
 #include <LibWebView/IndexedDBRegistry.h>
@@ -858,6 +859,11 @@ void WebContentPage::did_request_navigation_of_navigable(Web::HTML::CrossProcess
     auto target = traversable().find(navigable_id);
     if (!target.has_value())
         return;
+    // NB: As for did_request_navigation_start().
+    if (target->navigation_with_id(navigation.navigation_id)) {
+        client().did_misbehave("did_request_navigation_of_navigable"sv, "navigation ID is taken"sv);
+        return;
+    }
 
     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
     // NB: The page ran the steps up to 7 for a sourceDocument it hosts. The UI process runs those guarding navigable
@@ -1360,10 +1366,9 @@ void WebContentPage::did_complete_debugger_breakpoint_operation(u64 request_id, 
         view().did_complete_debugger_breakpoint_operation(request_id, move(error));
 }
 
-void WebContentPage::did_take_screenshot(Gfx::ShareableBitmap screenshot)
+void WebContentPage::did_cancel_screenshot(Compositing::ScreenshotRequestId request_id)
 {
-    if (displays_tab())
-        view().did_receive_screenshot({}, screenshot);
+    Application::the().web_content_did_cancel_screenshot(client(), request_id);
 }
 
 void WebContentPage::did_get_internal_page_info(WebView::PageInfoType type, Optional<Core::AnonymousBuffer> info)
@@ -1814,6 +1819,28 @@ void WebContentPage::did_request_file(ByteString path, i32 request_id)
         async_handle_file_return(file.error().code(), {}, request_id);
     else
         async_handle_file_return(0, file.release_value(), request_id);
+}
+
+// A process that hosts an extension's pages may load each of its files, and any other only the web-accessible files of
+// extensions. The response does not tell a file the process may not load from one that does not exist.
+void WebContentPage::did_request_extension_resource(URL::URL url, i32 request_id)
+{
+    auto extension = Application::extension_registry().extension_for_url(url);
+    // FIXME: Let extensions run in private sessions once the user can allow them to.
+    if (!extension || client().is_private() == IsPrivate::Yes) {
+        async_handle_extension_resource_return(request_id, {}, {});
+        return;
+    }
+    auto access = client().hosted_extension() == extension ? ExtensionResourceAccess::All : ExtensionResourceAccess::WebAccessibleOnly;
+    extension->read_resource_in_background(url.serialize_path(), access, [page = NonnullRefPtr { *this }, request_id](Optional<ExtensionResource> resource) {
+        if (!page->is_open())
+            return;
+        if (!resource.has_value()) {
+            page->async_handle_extension_resource_return(request_id, {}, {});
+            return;
+        }
+        page->async_handle_extension_resource_return(request_id, move(resource->data), move(resource->response_headers));
+    });
 }
 
 // NB: For a file input, Element Send Keys selects the files listed in its text. The page running the command may read
@@ -2703,7 +2730,7 @@ void WebContentPage::relay_finished_input_event(WebContentPage const& reporting_
     }
 }
 
-void WebContentPage::did_update_input_method_state(Optional<Web::DevicePixelRect> caret_rect, bool is_enabled, i32 cursor_position, i32 anchor_position, Utf16String text_before_cursor, Utf16String text_after_cursor)
+void WebContentPage::did_update_input_method_state(Optional<Web::DevicePixelRect> caret_rect, bool is_enabled, bool is_sensitive, i32 cursor_position, i32 anchor_position, Utf16String text_before_cursor, Utf16String text_after_cursor)
 {
 
     // The page hosting the tab's focused navigable describes its text input, in the viewport of its local root.
@@ -2713,7 +2740,7 @@ void WebContentPage::did_update_input_method_state(Optional<Web::DevicePixelRect
         return;
     if (caret_rect.has_value())
         caret_rect->translate_by(traversable.focused_navigable_host_offset());
-    view().set_input_method_state({}, { is_enabled, cursor_position, anchor_position, move(text_before_cursor), move(text_after_cursor), caret_rect });
+    view().set_input_method_state({}, { is_enabled, is_sensitive, cursor_position, anchor_position, move(text_before_cursor), move(text_after_cursor), caret_rect });
 }
 
 void WebContentPage::did_change_theme_color(Gfx::Color color)
@@ -3334,6 +3361,12 @@ void WebContentPage::did_request_navigation_start(Web::HTML::CrossProcessId navi
         async_navigation_ended(navigable_id, navigation_id);
         return;
     }
+    // NB: The steps of a navigation that this page's process takes name it by its ID, so a navigation that the process
+    //     starts must not take the ID of one that the navigable has, as one that the browser's UI started.
+    if (target_navigable->navigation_with_id(navigation_id)) {
+        client().did_misbehave("did_request_navigation_start"sv, "navigation ID is taken"sv);
+        return;
+    }
     // NB: The Hub's record of the source document says whether it allows downloading, which its process does not.
     if (source.has_value())
         start_request->source_snapshot_params.allows_downloading = source->allows_downloading;
@@ -3358,7 +3391,7 @@ void WebContentPage::did_request_navigation_start(Web::HTML::CrossProcessId navi
         return;
     }
 
-    target_navigable->admit_navigation(start_request.release_value(), move(source), *this);
+    target_navigable->admit_navigation(start_request.release_value(), move(source), *this, StartedInBrowserUI::No);
 }
 
 // Navigate, step 25.1: checking if unloading is canceled for navigable's active document's inclusive descendant
@@ -3482,13 +3515,35 @@ NonnullRefPtr<NetworkLoader> WebContentPage::create_network_loader(MayReadLocalF
     return network_loader;
 }
 
-RefPtr<NavigationParamsCreation> WebContentPage::start_creating_navigation_params(CanonicalNavigable& navigable, Web::HTML::NavigationPopulationRequest const& request, OngoingNavigation expected_ongoing_navigation, Optional<SourceOfNavigation> const& given_source, AllowPOST allow_POST, MayReadLocalFile may_read_local_file, NavigationParamsCreation::CompletionSteps completion_steps)
+// A navigation the user starts in the browser's UI may load every file of every extension, a traversal to an entry
+// whose document was an extension's page every file of that extension, and a navigation that an extension's page starts
+// every file of that extension. The others may load only web-accessible files. The process that hosts the source
+// document hosts the pages of an extension only if site isolation put them there.
+static ExtensionNavigationAccess extension_navigation_access(WebContentClient const& requesting_client, StartedInBrowserUI started_in_browser_ui, Optional<WebContentPage::SourceOfNavigation> const& source, Optional<String> const& held_extension_uuid)
+{
+    using Scope = ExtensionNavigationAccess::Scope;
+    // FIXME: Let extensions run in private sessions once the user can allow them to.
+    if (requesting_client.is_private() == IsPrivate::Yes)
+        return { Scope::None, {} };
+    if (started_in_browser_ui == StartedInBrowserUI::Yes)
+        return { Scope::EveryExtension, {} };
+    if (held_extension_uuid.has_value())
+        return { Scope::OneExtension, *held_extension_uuid };
+    if (source.has_value()) {
+        if (auto const& extension_uuid = source->page->client().hosted_extension_uuid(); extension_uuid.has_value())
+            return { Scope::OneExtension, *extension_uuid };
+    }
+    return { Scope::WebAccessibleResources, {} };
+}
+
+RefPtr<NavigationParamsCreation> WebContentPage::start_creating_navigation_params(CanonicalNavigable& navigable, Web::HTML::NavigationPopulationRequest const& request, OngoingNavigation expected_ongoing_navigation, Optional<SourceOfNavigation> const& given_source, AllowPOST allow_POST, MayReadLocalFile may_read_local_file, StartedInBrowserUI started_in_browser_ui, Optional<String> const& held_extension_uuid, NavigationParamsCreation::CompletionSteps completion_steps)
 {
     auto const& fetch_client = request.source_snapshot_params.fetch_client;
     auto source = fetch_client.has_value() ? given_source : Optional<SourceOfNavigation> {};
 
     auto& session = client().session();
     auto network_loader = create_network_loader(may_read_local_file);
+    network_loader->set_extension_access(extension_navigation_access(client(), started_in_browser_ui, source, held_extension_uuid));
     NavigationParamsCreation::OtherProcessSteps other_process_steps;
     if (source.has_value()) {
         other_process_steps.report_source_violation = [source_page = source->page, environment_id = fetch_client->id](auto directive, u64 policy_index, URL::URL const& url) {
@@ -3558,8 +3613,9 @@ void WebContentPage::did_complete_navigation_unload_check(Web::HTML::CrossProces
     };
     NonnullRefPtr loader = NavigationLoader::create(move(population_request));
     ongoing_navigation->state = CanonicalNavigation::Populating { loader };
+    auto started_in_browser_ui = ongoing_navigation->started_in_browser_ui;
     // NB: Starting the navigation refused a file: URL to a process that may not navigate to local files.
-    auto started = loader->attempt_to_populate_the_history_entrys_document(*ongoing_navigation->history_entry, *navigable, *this, source, AllowPOST::Yes, MayReadLocalFile::Yes,
+    auto started = loader->attempt_to_populate_the_history_entrys_document(*ongoing_navigation->history_entry, *navigable, *this, source, AllowPOST::Yes, MayReadLocalFile::Yes, started_in_browser_ui,
         [weak_navigable = navigable->make_weak_ptr(), navigation_id, weak_loader = loader->make_weak_ptr()](RefPtr<WebContentPage> host) {
             if (!weak_navigable)
                 return;
@@ -4255,16 +4311,17 @@ void WebContentPage::did_request_prompt(Utf16String message, Utf16String default
         view().on_request_prompt(message, default_);
 }
 
-void WebContentPage::did_change_favicon(Gfx::ShareableBitmap favicon)
+void WebContentPage::did_change_favicon(Web::HTML::CrossProcessId document_id, Optional<URL::URL> icon_url, Gfx::ShareableBitmap favicon, Web::HTML::FaviconChangeCause cause)
 {
     if (!favicon.is_valid()) {
         dbgln("DidChangeFavicon: Received invalid favicon");
         return;
     }
 
-    if (displays_tab()) {
-        maybe_record_history_visit_for_current_load(view().url(), history_title(view().title(), view().url()), "favicon change"sv);
-        view().set_favicon({}, *favicon.bitmap());
+    if (displays_tab() && hosts_active_document_of(traversable()) && traversable().active_document().id() == document_id) {
+        if (cause == Web::HTML::FaviconChangeCause::Page)
+            maybe_record_history_visit_for_current_load(view().url(), history_title(view().title(), view().url()), "favicon change"sv);
+        view().set_favicon({}, *favicon.bitmap(), icon_url, cause);
     }
 }
 

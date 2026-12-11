@@ -9,6 +9,7 @@
 #include <AK/NonnullRefPtr.h>
 #include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
+#include <AK/Vector.h>
 #include <AK/Weakable.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
@@ -41,6 +42,9 @@ public:
 
     // https://html.spec.whatwg.org/multipage/webappapis.html#concept-environment-creation-url
     URL::URL const& creation_url() const { return m_creation_url; }
+
+    Vector<URL::URL> const& favicon_redirect_sources() const { return m_favicon_redirect_sources; }
+    void set_favicon_redirect_sources(Vector<URL::URL> sources) { m_favicon_redirect_sources = move(sources); }
 
     // https://dom.spec.whatwg.org/#concept-document-origin
     URL::Origin const& origin() const { return m_origin; }
@@ -126,6 +130,10 @@ public:
     // the UI process.
     Optional<String> const& web_ui_host() const { return m_web_ui_host; }
 
+    // The UUID of the WebExtension whose page this is, if its origin is that of an extension: a document created from
+    // one of its URLs, or one that inherited the origin of such a document.
+    Optional<String> const& extension_uuid() const { return m_extension_uuid; }
+
     void make_active();
 
 private:
@@ -133,6 +141,7 @@ private:
 
     Web::HTML::CrossProcessId m_id;
     URL::URL m_creation_url;
+    Vector<URL::URL> m_favicon_redirect_sources;
     URL::Origin m_origin;
     NonnullRefPtr<CanonicalBrowsingContext> m_browsing_context;
     NonnullRefPtr<CanonicalWindow> m_relevant_global_object;
@@ -147,6 +156,7 @@ private:
     u32 m_unload_counter { 0 };
     bool m_is_local_file_content { false };
     Optional<String> m_web_ui_host;
+    Optional<String> m_extension_uuid;
     RefPtr<WebContentPage> m_host;
 };
 

@@ -73,8 +73,6 @@ pub(super) const LOCAL_NAME_IS_NAME: u16 = 1 << 6;
 /// The name is that of the id attribute, or of the class attribute, without a namespace.
 pub(super) const LOCAL_NAME_IS_ID: u16 = 1 << 7;
 pub(super) const LOCAL_NAME_IS_CLASS: u16 = 1 << 8;
-/// The name is that of the checked or the value attribute, without a namespace.
-pub(super) const LOCAL_NAME_IS_CHECKED_OR_VALUE: u16 = 1 << 9;
 /// The attribute change steps of every element act on each change to an attribute with the name, which has no
 /// namespace.
 pub(super) const LOCAL_NAME_HAS_BASE_STEPS: u16 = 1 << 10;
@@ -113,7 +111,6 @@ fn local_name_facts_of(local_name: Utf16StringUnits<'_>, has_namespace: bool) ->
         b"href" => 1 << 3,
         b"type" => 1 << 4,
         b"slot" => LOCAL_NAME_IS_SLOT,
-        b"checked" | b"value" => LOCAL_NAME_IS_CHECKED_OR_VALUE,
         _ => 0,
     };
     let step_facts = match ascii {
@@ -344,7 +341,7 @@ mod names {
 /// # Safety
 ///
 /// The strings must be live for the call.
-pub(super) unsafe fn ensure(
+pub(crate) unsafe fn ensure(
     main_thread: &mut MainThread<'_>,
     local_name: usize,
     prefix: usize,
@@ -631,9 +628,9 @@ impl ExtractedName {
 }
 
 /// https://infra.spec.whatwg.org/#xml-namespace
-pub(super) const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+pub(crate) const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 /// https://infra.spec.whatwg.org/#xmlns-namespace
-pub(super) const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
+pub(crate) const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
 /// The interned string of the code units at `range` of `units`.
 fn interned_substring(units: &Utf16StringUnits<'_>, range: core::ops::Range<usize>) -> ak::Utf16FlyString {
@@ -648,7 +645,7 @@ fn interned_substring(units: &Utf16StringUnits<'_>, range: core::ops::Range<usiz
 /// # Safety
 ///
 /// The strings must be live for the call.
-pub(super) unsafe fn validate_and_extract(
+pub(crate) unsafe fn validate_and_extract(
     main_thread: &mut MainThread<'_>,
     namespace: usize,
     qualified_name: usize,

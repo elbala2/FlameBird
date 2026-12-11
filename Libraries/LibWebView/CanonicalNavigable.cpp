@@ -208,7 +208,7 @@ Web::HTML::PreparedNavigationDescriptor CanonicalNavigable::prepare_navigation(U
 }
 
 // Continue the navigate algorithm at step 9 with the values prepared by steps 1-7.
-void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, RefPtr<WebContentPage> source_page, Optional<WebContentPage::SourceOfNavigation> held_source)
+void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, RefPtr<WebContentPage> source_page, Optional<WebContentPage::SourceOfNavigation> held_source, StartedInBrowserUI started_in_browser_ui)
 {
     auto& traversable = top_level_traversable();
     auto const& url = navigation.url;
@@ -218,7 +218,7 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
     // AD-HOC: Step 8 continues these steps given navigable's active window, which no page holds while the navigable is
     //         handed to another page. They continue against the document activated next.
     if (m_handoff.has_value()) {
-        m_handoff->waiting_navigations.append({ move(navigation), move(source_page), move(held_source) });
+        m_handoff->waiting_navigations.append({ move(navigation), move(source_page), move(held_source), started_in_browser_ui });
         return;
     }
 
@@ -362,10 +362,10 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         .navigation_id = navigation_id,
     };
     worker->async_set_ongoing_navigation(id(), navigation_id);
-    admit_navigation(move(start_request), move(source), *worker);
+    admit_navigation(move(start_request), move(source), *worker, started_in_browser_ui);
 }
 
-void CanonicalNavigable::admit_navigation(Web::HTML::NavigationStartRequest start_request, Optional<WebContentPage::SourceOfNavigation> source, WebContentPage& worker)
+void CanonicalNavigable::admit_navigation(Web::HTML::NavigationStartRequest start_request, Optional<WebContentPage::SourceOfNavigation> source, WebContentPage& worker, StartedInBrowserUI started_in_browser_ui)
 {
     auto retry = prepare_navigation_to_retry(start_request);
     if (source.has_value())
@@ -386,6 +386,7 @@ void CanonicalNavigable::admit_navigation(Web::HTML::NavigationStartRequest star
         .sequence_number = top_level_traversable().next_sequence_number(),
         .state = move(state),
         .page = waits_for_worker ? nullptr : &worker,
+        .started_in_browser_ui = started_in_browser_ui,
     });
     if (!waits_for_worker)
         worker.begin_navigation_unload_check(*this, navigation_id);
@@ -1162,7 +1163,9 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host_for_site_isolation(
 // could have made: only local file content, documents of its origin, documents local file content made from what it
 // holds, and about:blank documents no other process can reach. Local file content goes to no other process.
 // Likewise, a process that has hosted a WebUI's documents may speak for that WebUI, so it hosts only that WebUI's
-// documents and about:blank documents no other process can reach, and a WebUI's documents go to no other process.
+// documents and about:blank documents no other process can reach, and a WebUI's documents go to no other process. The
+// same goes for a WebExtension's pages, which all go to the one process that hosts the extension's pages, if there is
+// one already.
 RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument const& document, Optional<URL::Origin> const& initiator_origin) const
 {
     auto process = process_to_host_for_site_isolation(document, initiator_origin);
@@ -1173,12 +1176,26 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument c
         return process;
     auto process_has_hosted_local_file_content = process && process->has_hosted_local_file_content();
     auto process_has_hosted_web_ui = process && process->hosted_web_ui().has_value();
+    auto process_has_hosted_extension = process && process->hosted_extension_uuid().has_value();
 
     if (document.web_ui_host().has_value())
         return process && process->hosted_web_ui() == document.web_ui_host() ? process : nullptr;
+    if (auto const& extension_uuid = document.extension_uuid(); extension_uuid.has_value()) {
+        if (process && process->hosted_extension_uuid() == extension_uuid)
+            return process;
+        // NB: A top-level navigable has no reporting page, but the view that displays it is as private as its tab.
+        Optional<IsPrivate> is_private;
+        if (auto reporting_page = this->reporting_page())
+            is_private = reporting_page->client().is_private();
+        else if (auto view = top_level_traversable().view(); view.has_value())
+            is_private = view->is_private();
+        if (!is_private.has_value())
+            return nullptr;
+        return WebContentClient::process_hosting_extension(*extension_uuid, *is_private);
+    }
     if (document.is_local_file_content())
         return process_has_hosted_local_file_content ? process : nullptr;
-    if (!process_has_hosted_local_file_content && !process_has_hosted_web_ui)
+    if (!process_has_hosted_local_file_content && !process_has_hosted_web_ui && !process_has_hosted_extension)
         return process;
     if (process_has_hosted_local_file_content && document.origin().is_file_origin())
         return process;
@@ -1212,6 +1229,9 @@ ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalNavigable::obtain_page_to_host(C
     }
     if (document.is_local_file_content())
         page->client().set_has_hosted_local_file_content();
+    // NB: Without site isolation, no process hosts an extension's pages alone, so none may act for the extension.
+    if (auto const& extension_uuid = document.extension_uuid(); extension_uuid.has_value() && Application::the().tab_processes() != TabProcesses::PerTabWithoutSiteIsolation)
+        page->client().set_hosted_extension_uuid(*extension_uuid);
     if (auto const& web_ui_host = document.web_ui_host(); web_ui_host.has_value()) {
         page->client().set_hosted_web_ui(*web_ui_host);
         // NB: The page took the view's preferences before it hosted the WebUI, so it now takes the interface theme.
@@ -1327,6 +1347,8 @@ void CanonicalNavigable::populate_document(NonnullRefPtr<CanonicalDocumentState>
     document->determine_whether_it_is_local_file_content(blob_url_store(), resource_origin.value_or(document->origin()));
     if (document->is_local_file_content())
         document_state->held_local_file_content = true;
+    if (auto const& extension_uuid = document->extension_uuid(); extension_uuid.has_value())
+        document_state->held_extension_uuid = *extension_uuid;
     abandon_populated_document(document_state);
     auto is_for_navigation = any_of(m_navigations, [&](auto const& navigation) {
         return navigation->history_entry && navigation->history_entry->document_state == document_state;
@@ -1348,6 +1370,8 @@ void CanonicalNavigable::populate_document_for_javascript_url(CanonicalNavigatio
     if (document->is_local_file_content() && !active_document().is_local_file_content())
         return;
     if (document->web_ui_host().has_value() && document->web_ui_host() != active_document().web_ui_host())
+        return;
+    if (document->extension_uuid().has_value() && document->extension_uuid() != active_document().extension_uuid())
         return;
     navigation.history_entry = move(history_entry);
     populate_document(navigation.history_entry->document_state, move(document));
@@ -1718,8 +1742,10 @@ void CanonicalNavigable::apply_history_entry_updates(CanonicalSessionHistoryEntr
         auto document_state = CanonicalDocumentState::create_from_descriptor(*updates.replacement_document_state);
         document_state->document = exchange(entry.document_state->document, nullptr);
         document_state->populated_document = exchange(entry.document_state->populated_document, {});
-        if (document_state->populated_document)
+        if (document_state->populated_document) {
             document_state->held_local_file_content = document_state->populated_document->is_local_file_content();
+            document_state->held_extension_uuid = document_state->populated_document->extension_uuid();
+        }
         if (m_document_state_populated_by_history_job == entry.document_state)
             m_document_state_populated_by_history_job = document_state;
         entry.document_state = move(document_state);
@@ -2055,7 +2081,7 @@ void CanonicalNavigable::end_handoff(Web::HTML::CrossProcessId operation_id)
         for (auto& waiting : handoff.waiting_navigations) {
             if (!weak_this)
                 return;
-            weak_this->begin_navigation(move(waiting.navigation), move(waiting.source_page), move(waiting.held_source));
+            weak_this->begin_navigation(move(waiting.navigation), move(waiting.source_page), move(waiting.held_source), waiting.started_in_browser_ui);
         }
         if (weak_this)
             weak_this->top_level_traversable().run_webdriver_commands_waiting_for_a_document();

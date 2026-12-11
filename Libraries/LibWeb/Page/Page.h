@@ -48,13 +48,12 @@
 #include <LibWeb/Bindings/AgentType.h>
 #include <LibWeb/Bindings/Navigation.h>
 #include <LibWeb/DOM/RequestFullscreenError.h>
-#include <LibWeb/Editing/SpellingMarkers.h>
+#include <LibWeb/DOM/Text.h>
 #include <LibWeb/Export.h>
 #include <LibWeb/Forward.h>
 #include <LibWeb/Geolocation/Geolocation.h>
 #include <LibWeb/Geolocation/GeolocationCoordinates.h>
 #include <LibWeb/HTML/DedicatedWorkerThreadLink.h>
-#include <LibWeb/HTML/Focus.h>
 #include <LibWeb/HTML/NavigationSourceSnapshot.h>
 #include <LibWeb/HTML/PreparedNavigationDescriptor.h>
 #include <LibWeb/HTML/SameDocumentNavigationEntry.h>
@@ -80,7 +79,9 @@
 #include <LibWebCommon/HTML/ActivateTab.h>
 #include <LibWebCommon/HTML/ColorPickerUpdateState.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
+#include <LibWebCommon/HTML/FaviconChangeCause.h>
 #include <LibWebCommon/HTML/FileFilter.h>
+#include <LibWebCommon/HTML/FocusTrigger.h>
 #include <LibWebCommon/HTML/HistoryHandlingBehavior.h>
 #include <LibWebCommon/HTML/HistoryOperation.h>
 #include <LibWebCommon/HTML/POSTResource.h>
@@ -117,6 +118,14 @@
 #include <LibWebCommon/WebView/StorageSetResult.h>
 
 namespace Web {
+
+// The misspelling a right-click landed on, which the context menu's guesses replace.
+struct ContextMenuMisspelling {
+    GC::Weak<DOM::Text> text;
+    size_t start { 0 };
+    size_t end { 0 };
+    Utf16String word;
+};
 
 class PageClient;
 
@@ -223,7 +232,7 @@ public:
     void focused_navigable_changed_in_another_page(HTML::CrossProcessId);
     void navigable_document_destroyed(Badge<DOM::Document>, HTML::LocalNavigable&);
 
-    void queue_screenshot_task(Optional<UniqueNodeID> node_id, ScreenshotOrigin = ScreenshotOrigin::Document);
+    void queue_screenshot_task(Compositing::ScreenshotRequestId, Optional<UniqueNodeID> node_id, ScreenshotOrigin = ScreenshotOrigin::Document);
     void process_screenshot_requests();
 
     CSSPixelPoint device_to_css_point(DevicePixelPoint) const;
@@ -501,7 +510,7 @@ public:
 
     void register_canvas_element(Badge<HTML::HTMLCanvasElement>, UniqueNodeID canvas_id);
     void unregister_canvas_element(Badge<HTML::HTMLCanvasElement>, UniqueNodeID canvas_id);
-    void enqueue_offscreen_canvas_placeholder_commit(Badge<HTML::OffscreenCanvas>, HTML::OffscreenCanvas&);
+    void enqueue_offscreen_canvas_placeholder_commit(HTML::OffscreenCanvas&);
 
     void prepare_canvas_contexts_for_compositing();
     void notify_all_canvas_elements_of_lost_backing_storage();
@@ -512,6 +521,13 @@ public:
     void did_reconnect_compositor();
     void when_compositor_reconnects(Function<void()>);
     void did_finish_reconnecting_compositor();
+
+    // A screenshot the Browser asked for whose frame was named to the compositor is named again to one that replaces a
+    // lost one, until the Browser has the screenshot or no longer wants it.
+    void hold_screenshot_until_finished(Compositing::ScreenshotRequestId, Function<void(Page&)> name_frame_again);
+    void screenshot_finished(Compositing::ScreenshotRequestId);
+    // Tells the Browser that the screenshot it asked for won't be taken.
+    void cancel_screenshot(Compositing::ScreenshotRequestId);
 
     struct ContextMenuRequest {
         enum class Kind : u8 {
@@ -529,7 +545,7 @@ public:
     };
     void record_context_menu_request(Badge<EventHandler>, ContextMenuRequest);
     void clear_context_menu_request() { m_context_menu_request.clear(); }
-    void record_context_menu_misspelling(Badge<EventHandler>, Optional<Editing::ContextMenuMisspelling> misspelling) { m_context_menu_misspelling = move(misspelling); }
+    void record_context_menu_misspelling(Badge<EventHandler>, Optional<ContextMenuMisspelling> misspelling) { m_context_menu_misspelling = move(misspelling); }
     void replace_context_menu_misspelling(Utf16String const& replacement);
     void accept_spelling_word(Utf16String const& word);
     bool is_accepted_spelling_word(Utf16View word) const;
@@ -689,7 +705,10 @@ private:
     GC::Ref<HTML::HistoryExecutor> m_history_executor;
     GC::Ref<PictureInPicture::PictureInPictureController> m_picture_in_picture_controller;
 
+    HashMap<Compositing::ScreenshotRequestId, Function<void(Page&)>> m_screenshots_held_until_finished;
+
     struct ScreenshotTask {
+        Compositing::ScreenshotRequestId request_id;
         Optional<UniqueNodeID> node_id;
         ScreenshotOrigin origin { ScreenshotOrigin::Document };
     };
@@ -807,7 +826,7 @@ private:
 
     Optional<ContextMenuRequest> m_context_menu_request;
     InputTraceRecorder m_input_trace;
-    Optional<Editing::ContextMenuMisspelling> m_context_menu_misspelling;
+    Optional<ContextMenuMisspelling> m_context_menu_misspelling;
     HashTable<Utf16String> m_accepted_spelling_words;
     GC::Ptr<GC::Function<void(String)>> m_on_spelling_menu_action_for_testing;
     size_t m_active_screen_wake_lock_count { 0 };
@@ -1000,7 +1019,7 @@ public:
     virtual void page_did_middle_click_link(HTML::PreparedNavigationDescriptor, [[maybe_unused]] ByteString const& target, [[maybe_unused]] unsigned modifiers) { }
     virtual void page_did_enter_tooltip_area(ByteString const&) { }
     virtual void page_did_leave_tooltip_area() { }
-    virtual void page_did_change_favicon(Gfx::Bitmap const&) { }
+    virtual void page_did_change_favicon(HTML::CrossProcessId, Optional<URL::URL> const&, Gfx::Bitmap const&, HTML::FaviconChangeCause) { }
     virtual void page_did_change_media_session_state(Optional<MediaSession::MediaSessionState> const&) { }
     virtual void page_did_request_alert(Utf16String const&) { }
     virtual void page_did_request_before_unload(String const&) { }
@@ -1092,6 +1111,10 @@ public:
     virtual void page_did_notify_about_user_activation([[maybe_unused]] HTML::CrossProcessId document_id) { }
 
     virtual void request_file(FileRequest) = 0;
+    // Asks the Hub process for the file of a WebExtension that the URL names. Gives no data if there is no such file,
+    // or if this process may not load it.
+    using ExtensionResourceCallback = Function<void(Optional<ByteBuffer>, Vector<HTTP::Header>)>;
+    virtual void request_extension_resource(URL::URL const&, ExtensionResourceCallback on_complete) { on_complete({}, {}); }
 
     // https://html.spec.whatwg.org/multipage/input.html#show-the-picker,-if-applicable
     virtual void page_did_request_color_picker([[maybe_unused]] Color current_color) { }
@@ -1157,6 +1180,8 @@ public:
     virtual void page_did_request_text_replacement([[maybe_unused]] u64 request_id, [[maybe_unused]] Utf16String const& text) { }
     virtual void page_did_request_primary_paste() { }
     virtual void page_did_complete_paste_action() { }
+    // The focused area changed, or the focused text control changed in a way that the platform input method must know.
+    virtual void page_did_change_input_method_context() { }
     virtual void page_did_update_primary_selection(Utf16String const&) { }
 
     // Every audio context and media element gets its own, which plays its sound for this page.
@@ -1229,7 +1254,7 @@ public:
     virtual void flush_pending_dom_mutations() { }
     virtual void page_did_change_accessibility_tree() { }
 
-    virtual void page_did_take_screenshot(Gfx::ShareableBitmap const&) { }
+    virtual void page_did_cancel_screenshot(Compositing::ScreenshotRequestId) { }
 
     virtual void received_message_from_web_ui([[maybe_unused]] Utf16String const& name, [[maybe_unused]] JsonValue data) { }
 

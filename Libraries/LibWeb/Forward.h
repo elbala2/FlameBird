@@ -15,7 +15,6 @@
 #include <LibGfx/Forward.h>
 #include <LibHTTP/Forward.h>
 #include <LibIPC/Forward.h>
-#include <LibJS/Forward.h>
 #include <LibURL/Forward.h>
 #include <LibWeb/Bindings/Forward.h>
 #include <LibWeb/CSS/StyleEngineIdentifiers.h>
@@ -56,8 +55,6 @@ GC_UNTRACED_CAPTURE(URL::Origin);
 namespace Web {
 
 class AutoScrollHandler;
-class DragAndDropEventHandler;
-class ElementResizeAction;
 class EventHandler;
 class MiddleButtonScrollHandler;
 class InputEventsTarget;
@@ -65,7 +62,7 @@ class Page;
 class PageClient;
 class Resource;
 class ResourceLoader;
-class XMLDocumentBuilder;
+class XMLParser;
 
 enum class InvalidateDisplayList;
 enum class TraversalDecision;
@@ -426,6 +423,14 @@ struct ParsingParams;
 
 }
 
+namespace Web::DOM::RustFFI {
+
+enum class SelectionAlteration : u8;
+enum class SelectionDirection : u8;
+enum class SelectionGranularity : u8;
+
+}
+
 namespace Web::DOM {
 
 class AbortController;
@@ -498,11 +503,6 @@ class DocumentTranslator;
 namespace Web::Editing {
 
 class EditCommand;
-class EditingHistory;
-class SpellCheckController;
-class SpellingMarkers;
-class WritingSuggestionController;
-class UndoStep;
 enum class HistoryAction : u8;
 
 }
@@ -602,6 +602,12 @@ class DOMRectReadOnly;
 
 }
 
+namespace Web::HTML::Parser {
+
+struct EndState;
+
+}
+
 namespace Web::HTML {
 
 enum class CheckIfUnloadingIsCanceledResult;
@@ -630,7 +636,6 @@ class DOMStringList;
 class DOMStringMap;
 class DragDataStore;
 class ElementInternals;
-class EventHandler;
 class EventLoop;
 class External;
 class FormAssociatedElement;
@@ -689,8 +694,6 @@ class HTMLOutputElement;
 class HTMLParagraphElement;
 class HTMLParamElement;
 class HTMLParser;
-class HTMLParserEndState;
-class SpeculativeHTMLParser;
 class HTMLPictureElement;
 class HTMLPreElement;
 class HTMLProgressElement;
@@ -719,9 +722,6 @@ class HTMLUnknownElement;
 class HTMLVideoElement;
 class ImageBitmap;
 class ImageBitmapRenderingContext;
-class ImageData;
-class ImageRequest;
-class ListOfAvailableImages;
 class LocalNavigable;
 class LocalTraversableNavigable;
 class Location;
@@ -737,7 +737,6 @@ struct NavigationAPIMethodTracker;
 class NavigationObserver;
 class Navigator;
 class OffscreenCanvas;
-class OffscreenCanvasRenderingContext2D;
 class PluginArray;
 class PreloadEntry;
 struct PreloadKey;
@@ -774,7 +773,6 @@ class WorkletGlobalScope;
 class WorkerLocation;
 class WorkerNavigator;
 
-using CanvasColorType = Bindings::CanvasColorType;
 using CanvasDirection = Bindings::CanvasDirection;
 using CanvasLineCap = Bindings::CanvasLineCap;
 using CanvasLineJoin = Bindings::CanvasLineJoin;
@@ -998,20 +996,12 @@ namespace Web::SVG {
 
 class Path;
 class SMILTimeContainer;
-class SVGAnimatedEnumeration;
-class SVGAnimatedInteger;
-class SVGAnimatedLength;
-class SVGAnimatedLengthList;
-class SVGAnimatedNumber;
-class SVGAnimatedNumberList;
-class SVGAnimatedRect;
 class SVGAnimateElement;
 class SVGAnimateMotionElement;
 class SVGAnimationElement;
 class SVGCircleElement;
 class SVGClipPathElement;
 class SVGComponentTransferFunctionElement;
-class SVGDecodedImageData;
 class SVGDefsElement;
 class SVGDescElement;
 class SVGElement;
@@ -1031,7 +1021,6 @@ class SVGFEImageElement;
 class SVGFEMorphologyElement;
 class SVGFETurbulenceElement;
 class SVGFilterElement;
-class SVGFitToViewBox;
 class SVGForeignObjectElement;
 class SVGGElement;
 class SVGGeometryElement;
@@ -1106,7 +1095,6 @@ class PeriodicWave;
 
 namespace Web::WebGL {
 
-struct ContextAttributes;
 class WebGL2RenderingContext;
 class WebGLRenderingContext;
 class WebGLRenderingContextBase;

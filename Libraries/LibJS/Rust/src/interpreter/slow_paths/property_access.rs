@@ -15,8 +15,8 @@ use libjs_abi::value as nan_box;
 
 use super::strict_at;
 use crate::bytecode::executable::{
-    Executable, KeyedPropertyLookup, KeyedPropertyLookupCache, ObjectPropertyIteratorCache,
-    ObjectPropertyIteratorCacheData, ObjectPropertyIteratorFastPath, PropertyLookupCache, PropertyLookupCacheEntryType,
+    KeyedPropertyLookup, KeyedPropertyLookupCache, ObjectPropertyIteratorCache, ObjectPropertyIteratorCacheData,
+    ObjectPropertyIteratorFastPath, PropertyLookupCache, PropertyLookupCacheEntryType,
 };
 use crate::bytecode::op;
 use crate::bytecode::operand::UNCACHED_SITE;
@@ -41,7 +41,7 @@ use crate::runtime::completion::ThrowCompletionOr;
 use crate::runtime::ecmascript_function_object::as_ecmascript_function_object;
 use crate::runtime::error::ErrorKind;
 use crate::runtime::error_types::ErrorType;
-use crate::runtime::object::{IndexedStorageKind, Object};
+use crate::runtime::object::{IndexedStorageKind, Object, WantedAccessorParts};
 use crate::runtime::private_environment::{PrivateEnvironment, PrivateName};
 use crate::runtime::property_attributes::{Attribute, DEFAULT_ATTRIBUTES, PropertyAttributes};
 use crate::runtime::property_key::{NonSymbolPropertyKey, PropertyKey};
@@ -164,7 +164,11 @@ pub fn get_by_id_cached_accessor(
     let holder = entry.prototype.unwrap_or(object);
     let value = holder.get_direct(entry.property_offset);
     assert!(value.is_accessor());
-    let getter = value.as_accessor().getter();
+    // NB: The lookup without the cache gives a property that holds a shared accessor one of its own.
+    if property_access::is_shared_accessor(value) {
+        return get_by_id(vm, pc, instruction, values);
+    }
+    let getter = value.as_accessor().getter(vm);
     let result = asm_try!(vm, pc, get_cached_property_value(vm, value, Value::from_object(object)));
     if let Some(getter) = getter
         && function_object_as_object(getter).is_direct_getter_function()
@@ -174,7 +178,7 @@ pub fn get_by_id_cached_accessor(
         if completed.shape == Some(ShapeKey::of(object.shape())) {
             let completed_holder = completed.prototype.unwrap_or(object);
             let completed_value = completed_holder.get_direct(completed.property_offset);
-            if completed_value.is_accessor() && completed_value.as_accessor().getter() == Some(getter) {
+            if completed_value.is_accessor() && completed_value.as_accessor().getter(vm) == Some(getter) {
                 completed_entry.getter.set(Some(getter));
             }
         }
@@ -398,14 +402,6 @@ pub fn get_by_value_with_this(vm: &Vm, pc: u32, values: &mut op::GetByValueWithT
     SlowPathControl::continue_at(pc + op::GetByValueWithThis::LENGTH)
 }
 
-fn length_property_key(executable: &Executable) -> &PropertyKey {
-    executable.property_key(
-        executable
-            .length_identifier()
-            .expect("an executable that reads a length has the length in its property key table"),
-    )
-}
-
 pub fn get_length(vm: &Vm, pc: u32, instruction: &op::GetLength, values: &mut op::GetLengthValues) -> SlowPathControl {
     let base_value = values.base;
     let executable = vm.current_executable();
@@ -417,7 +413,7 @@ pub fn get_length(vm: &Vm, pc: u32, instruction: &op::GetLength, values: &mut op
             vm,
             GetByIdMode::Length,
             || base_text(vm),
-            length_property_key(&executable),
+            &vm.names.length,
             base_value,
             base_value,
             cache,
@@ -444,7 +440,7 @@ pub fn get_length_with_this(
             vm,
             GetByIdMode::Length,
             || None,
-            length_property_key(&executable),
+            &vm.names.length,
             base_value,
             this_value,
             cache,
@@ -1371,7 +1367,9 @@ fn object_property_iterator_next_step(
                 }
                 visited.set(current);
             }
-            if let Some(descriptor) = current.internal_get_own_property(vm, &entry)? {
+            if let Some(descriptor) =
+                current.internal_get_own_property_with_parts(vm, &entry, WantedAccessorParts::Neither)?
+            {
                 break descriptor.enumerable == Some(true);
             }
             object = current.internal_get_prototype_of(vm)?;
@@ -1493,7 +1491,10 @@ pub fn try_inline_get_by_id_accessor(vm: &Vm, pc: u32, instruction: &op::GetById
     let holder = entry.prototype.unwrap_or(object);
     let value = holder.get_direct(entry.property_offset);
     assert!(value.is_accessor());
-    let Some(getter) = value.as_accessor().getter() else {
+    if property_access::is_shared_accessor(value) {
+        return false;
+    }
+    let Some(getter) = value.as_accessor().getter(vm) else {
         return false;
     };
     if entry.prototype.is_none()

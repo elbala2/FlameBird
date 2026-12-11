@@ -13,9 +13,10 @@ use libjs_rust::api::{ArrayBuffer, ArrayBufferShared, Gc, Object, Realm, Trace, 
 
 use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate};
 use crate::bindings::structured_data::{Serializable, SerializationReader, SerializationWriter};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::{Exception, WebIdlResult};
 use crate::web_rtc::rtc_encoded_video_frame::{
-    RTCEncodedFrameMetadata, clone_frame_data, frame_data_bytes, override_present_field,
+    RTCEncodedFrameMetadata, clone_frame_data, frame_data_bytes, frame_data_for_world_of_call, override_present_field,
 };
 use crate::web_rtc::rtc_rtp_script_transformer::RTCRtpScriptTransformer;
 
@@ -51,7 +52,7 @@ fn data_clone_error(message: &[u8]) -> Exception {
 impl RTCEncodedAudioFrame {
     // https://w3c.github.io/webrtc-encoded-transform/#dom-rtcencodedaudioframe-rtcencodedaudioframe
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         original_frame: Ref<RTCEncodedAudioFrame>,
         options: RTCEncodedAudioFrameOptions,
     ) -> WebIdlResult<Self> {
@@ -75,16 +76,16 @@ impl RTCEncodedAudioFrame {
         })
     }
 
-    pub(crate) fn data(&self, _: &mut CallContext) -> WebIdlResult<Gc<ArrayBuffer>> {
-        Ok(self.data.get())
+    pub(crate) fn data(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<Gc<ArrayBuffer>> {
+        Ok(frame_data_for_world_of_call(cx, self.data.get()))
     }
 
-    pub(crate) fn set_data(&self, _: &mut CallContext, value: Gc<ArrayBuffer>) -> WebIdlResult<()> {
+    pub(crate) fn set_data(&self, _: &BrandedCallContext<'_>, value: Gc<ArrayBuffer>) -> WebIdlResult<()> {
         self.data.set(value);
         Ok(())
     }
 
-    pub(crate) fn get_metadata(&self, _: &mut CallContext) -> WebIdlResult<RTCEncodedAudioFrameMetadata> {
+    pub(crate) fn get_metadata(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<RTCEncodedAudioFrameMetadata> {
         Ok(self.metadata.clone())
     }
 }
@@ -100,9 +101,9 @@ fn write_optional<'a, 'memory, T: Copy>(
     }
 }
 
-fn read_optional<'a, 'memory, T>(
-    serialized: &mut SerializationReader<'a, 'memory>,
-    read: impl FnOnce(&mut SerializationReader<'a, 'memory>) -> WebIdlResult<T>,
+fn read_optional<'a, 'vm, 'memory, T>(
+    serialized: &mut SerializationReader<'a, 'vm, 'memory>,
+    read: impl FnOnce(&mut SerializationReader<'a, 'vm, 'memory>) -> WebIdlResult<T>,
 ) -> WebIdlResult<Option<T>> {
     if serialized.read_bool()? {
         Ok(Some(read(serialized)?))
@@ -115,7 +116,7 @@ impl Serializable for RTCEncodedAudioFrame {
     // https://w3c.github.io/webrtc-encoded-transform/#RTCEncodedAudioFrame-serialization
     fn serialization_steps(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         serialized: &mut SerializationWriter,
         for_storage: bool,
     ) -> WebIdlResult<()> {
@@ -162,7 +163,7 @@ impl Serializable for RTCEncodedAudioFrame {
     }
 
     // https://w3c.github.io/webrtc-encoded-transform/#RTCEncodedAudioFrame-serialization
-    fn deserialization_steps(_: &mut CallContext, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
+    fn deserialization_steps(_: &BrandedCallContext<'_>, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
         // 1. Set value's metadata to the platform object representation of serialized.[[metadata]].
         let synchronization_source = read_optional(serialized, SerializationReader::read_u32)?;
         let payload_type = read_optional(serialized, SerializationReader::read_u8)?;
@@ -248,6 +249,16 @@ pub(crate) fn create_frame(
     allocate(vm, |_| RTCEncodedAudioFrame {
         data: Cell::new(data),
         metadata,
+    })
+}
+
+/// A new RTCEncodedAudioFrame whose data is a new ArrayBuffer of the bytes in the realm and whose metadata is empty, for
+/// tests.
+pub(crate) fn create_frame_of_bytes(vm: &Vm, realm: Gc<Realm>, bytes: &[u8]) -> Ref<RTCEncodedAudioFrame> {
+    let data = ArrayBuffer::create_from_bytes(vm, realm, bytes, ArrayBufferShared::No);
+    allocate(vm, |_| RTCEncodedAudioFrame {
+        data: Cell::new(data),
+        metadata: RTCEncodedAudioFrameMetadata::default(),
     })
 }
 

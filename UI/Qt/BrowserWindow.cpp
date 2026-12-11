@@ -2196,7 +2196,7 @@ void BrowserWindow::show_page_card(PageCardSlot slot, QString const& title, QStr
         QTimer::singleShot(0, this, [this] { reposition_page_cards(); });
     });
     if (m_page_cards_view)
-        m_page_cards_view->add_floating_surface(*card);
+        m_page_cards_view->add_floating_surface(*card, WebContentView::FloatingSurfaceStay::UntilDismissed);
     card->show();
     // The shadow of a card follows where the card moves while it is shown, so the card only moves once it is.
     reposition_page_cards();
@@ -2219,7 +2219,7 @@ void BrowserWindow::reposition_page_cards()
             if (card && m_page_cards_view)
                 m_page_cards_view->remove_floating_surface(*card);
             if (card && view)
-                view->add_floating_surface(*card);
+                view->add_floating_surface(*card, WebContentView::FloatingSurfaceStay::UntilDismissed);
         }
         m_page_cards_view = view;
     }
@@ -2265,7 +2265,12 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     cancel_window_close_preflight();
 
     if (m_tabs_container->count() == 1 && RemoteDownloads::the().has_active_downloads() && visible_browser_window_count() <= 1) {
+        QPointer<Tab> tab_to_close = m_tabs_container->tab(index);
         if (!Application::the().confirm_stop_active_downloads(this))
+            return false;
+
+        index = tab_index(tab_to_close);
+        if (index < 0)
             return false;
     }
 
@@ -2834,7 +2839,7 @@ void BrowserWindow::handle_menu_bar_event(QWidget& widget, QEvent& event)
 
 void BrowserWindow::reveal_menu_bar_temporarily()
 {
-    if (!isActiveWindow() || isFullScreen() || QApplication::activePopupWidget() || !menuBar()->isHidden() || menuBar()->isNativeMenuBar())
+    if (!isActiveWindow() || isFullScreen() || page_is_fullscreen() || QApplication::activePopupWidget() || !menuBar()->isHidden() || menuBar()->isNativeMenuBar())
         return;
 
     m_focus_before_menu_bar = focusWidget();
@@ -2861,7 +2866,8 @@ void BrowserWindow::hide_temporary_menu_bar()
 
 void BrowserWindow::update_menu_bar_visibility()
 {
-    auto show_menu_bar = show_menu_bar_option_available() && (Application::settings().appearance().show_menu_bar || m_menu_bar_temporarily_visible);
+    auto show_menu_bar = show_menu_bar_option_available() && !page_is_fullscreen()
+        && (Application::settings().appearance().show_menu_bar || m_menu_bar_temporarily_visible);
 
     // Update the controls first so the menu bar measures its corner widgets with the controls visible when shown.
     if (m_menu_bar_window_controls)
@@ -2870,7 +2876,12 @@ void BrowserWindow::update_menu_bar_visibility()
     menuBar()->setVisible(show_menu_bar);
 
     // A full-screen window has no window controls of its own on display, so the chrome leaves no room for them.
-    m_tabs_container->set_window_controls_visible(!show_menu_bar && has_chrome_in_titlebar() && !isFullScreen());
+    m_tabs_container->set_window_controls_visible(!show_menu_bar && has_chrome_in_titlebar() && !isFullScreen() && !page_is_fullscreen());
+}
+
+bool BrowserWindow::page_is_fullscreen() const
+{
+    return m_fullscreen_mode && m_fullscreen_mode->is_api_fullscreen();
 }
 
 void BrowserWindow::update_menu_bar_window_control_icons()
@@ -3131,6 +3142,7 @@ void BrowserWindow::enter_fullscreen()
     m_tabs_container->set_tab_bar_visible(false);
     if (m_popup_bar)
         m_popup_bar->hide();
+    update_menu_bar_visibility();
 
     // The window comes back in the state it had: A window the user already made full screen stays so after the page
     // leaves full screen, and a maximized one is maximized again.
@@ -3152,6 +3164,7 @@ void BrowserWindow::exit_fullscreen()
     } else {
         m_tabs_container->set_tab_bar_visible(true);
     }
+    update_menu_bar_visibility();
 
     // A full-screen window is no longer maximized, so it has to ask to be maximized again. On macOS, the window is
     // zoomed again as it leaves full screen, and asking for the normal state would then unzoom it.

@@ -43,7 +43,10 @@ use crate::bindings::interface::{
     with_temporary_execution_context_and_callbacks, wrap,
 };
 use crate::bindings::promise::{TaskSource, queue_a_global_task};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::world::StoredValue;
+use crate::bindings::world::with_call_context;
+use crate::bindings::{Exception, WebIdlResult};
 use crate::html::message_port::MessagePort;
 use crate::html::structured_serialize::transfer_record::TransferRecord;
 use crate::html::structured_serialize::{structured_deserialize_with_transfer, structured_serialize_with_transfer};
@@ -100,7 +103,7 @@ pub(crate) struct AudioWorkletNodeOptions {
     pub number_of_outputs: u32,
     pub output_channel_count: Option<Vec<u32>>,
     pub parameter_data: Option<Vec<(Utf16String, f64)>>,
-    pub processor_options: Option<Gc<Object>>,
+    pub processor_options: Option<StoredValue>,
 }
 
 struct AudioParamDescriptor {
@@ -183,7 +186,7 @@ impl AudioWorkletNode {
 
     // https://webaudio.github.io/web-audio-api/#dom-audioworkletnode-audioworkletnode
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         context: AnyBaseAudioContext,
         name: Utf16String,
         options: AudioWorkletNodeOptions,
@@ -320,12 +323,13 @@ impl AudioWorkletNode {
         if let Some(processor_options) = options.processor_options {
             // NB: An empty transfer list makes these StructuredSerialize and StructuredDeserialize. Deserializing
             //     runs in the worklet's realm, in which it throws.
-            let serialized = structured_serialize_with_transfer(cx, Value::from_object(processor_options), &[])?;
+            let serialized = structured_serialize_with_transfer(cx, processor_options.raw(), &[] as &[Gc<Object>])?;
             let deserialized = with_temporary_execution_context(worklet_realm, || {
-                let worklet_cx = CallContext::new(vm, worklet_realm);
-                structured_deserialize_with_transfer(&worklet_cx, serialized)
-                    .map(|record| record.deserialized)
-                    .map_err(|exception| Exception::Thrown(exception.throw(&worklet_cx)))
+                with_call_context(vm, worklet_realm, |worklet_cx| {
+                    structured_deserialize_with_transfer(worklet_cx, serialized)
+                        .map(|record| record.deserialized)
+                        .map_err(|exception| Exception::Thrown(exception.throw(worklet_cx)))
+                })
             });
             TransferRecord::discard(serialized);
             let value = deserialized?;
@@ -595,7 +599,7 @@ impl AudioWorkletNode {
         // Keep one execution context for the batch so its microtask checkpoint runs after all available quanta.
         with_temporary_execution_context_and_callbacks(realm, || {
             // 4.4.4.2. Let O be the ECMAScript object corresponding to processor.
-            let processor_object = wrap(&CallContext::new(vm, realm), processor);
+            let processor_object = with_call_context(vm, realm, |cx| wrap(cx, processor));
             let config = &pipe.config;
             loop {
                 if pipe.output_occupancy() == config.ring_capacity {
@@ -831,11 +835,11 @@ impl AudioWorkletNode {
         };
     }
 
-    pub(crate) fn parameters(&self, _: &mut CallContext) -> WebIdlResult<Ref<AudioParamMap>> {
+    pub(crate) fn parameters(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<AudioParamMap>> {
         Ok(self.parameter_map)
     }
 
-    pub(crate) fn port(&self, _: &mut CallContext) -> WebIdlResult<Ref<MessagePort>> {
+    pub(crate) fn port(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<MessagePort>> {
         Ok(self.port)
     }
 

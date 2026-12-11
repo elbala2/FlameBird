@@ -11,6 +11,7 @@
 #include <AK/AnyOf.h>
 #include <AK/HashTable.h>
 #include <AK/JsonObjectSerializer.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/Utf16StringBuilder.h>
 #include <AK/Vector.h>
 #include <LibFetch/Loader/ContentBlocker.h>
@@ -54,6 +55,7 @@
 #include <LibWeb/DOM/Event.h>
 #include <LibWeb/DOM/EventDispatcher.h>
 #include <LibWeb/DOM/HTMLCollection.h>
+#include <LibWeb/DOM/IDLEventListener.h>
 #include <LibWeb/DOM/LiveNodeList.h>
 #include <LibWeb/DOM/MutationObserver.h>
 #include <LibWeb/DOM/MutationType.h>
@@ -73,6 +75,7 @@
 #include <LibWeb/DOM/XMLDocument.h>
 #include <LibWeb/DOMURL/DOMURL.h>
 #include <LibWeb/Editing/EditingHistory.h>
+#include <LibWeb/Editing/Internal/Algorithms.h>
 #include <LibWeb/FileAPI/FileList.h>
 #include <LibWeb/HTML/CommandEvent.h>
 #include <LibWeb/HTML/CustomElements/CustomElementName.h>
@@ -81,7 +84,6 @@
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventLoop/TaskQueue.h>
 #include <LibWeb/HTML/EventNames.h>
-#include <LibWeb/HTML/Focus.h>
 #include <LibWeb/HTML/FormAssociatedElement.h>
 #include <LibWeb/HTML/FormControlInfrastructure.h>
 #include <LibWeb/HTML/HTMLBaseElement.h>
@@ -99,6 +101,7 @@
 #include <LibWeb/HTML/HTMLInputElement.h>
 #include <LibWeb/HTML/HTMLInsertion.h>
 #include <LibWeb/HTML/HTMLLegendElement.h>
+#include <LibWeb/HTML/HTMLLinkElement.h>
 #include <LibWeb/HTML/HTMLMediaElement.h>
 #include <LibWeb/HTML/HTMLMetaElement.h>
 #include <LibWeb/HTML/HTMLOptGroupElement.h>
@@ -117,6 +120,7 @@
 #include <LibWeb/HTML/NavigableContainer.h>
 #include <LibWeb/HTML/Navigation.h>
 #include <LibWeb/HTML/Parser/HTMLParser.h>
+#include <LibWeb/HTML/RemoteNavigable.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/SimilarOriginWindowAgent.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
@@ -141,13 +145,17 @@
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Page/RenderingStats.h>
 #include <LibWeb/Painting/BoxViews.h>
+#include <LibWeb/Painting/Scrolling.h>
 #include <LibWeb/PictureInPicture/PictureInPictureController.h>
 #include <LibWeb/SVG/SVGElement.h>
 #include <LibWeb/SVG/SVGTitleElement.h>
+#include <LibWeb/SVG/TagNames.h>
 #include <LibWeb/Selection/Selection.h>
 #include <LibWeb/Translation/DocumentTranslator.h>
 #include <LibWeb/TrustedTypes/RequireTrustedTypesForDirective.h>
 #include <LibWeb/TrustedTypes/TrustedTypePolicy.h>
+#include <LibWeb/UIEvents/EventNames.h>
+#include <LibWeb/UIEvents/FocusEvent.h>
 #include <LibWeb/UIEvents/MouseEvent.h>
 #include <LibWeb/UIEvents/UIEvent.h>
 #include <LibWeb/WebIDL/CallbackType.h>
@@ -155,6 +163,7 @@
 #include <LibWebCommon/ContentSecurityPolicy/Directives/Names.h>
 #include <LibWebCommon/ContentSecurityPolicy/PolicyList.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
+#include <LibWebCommon/HTML/SelectTypeAhead.h>
 #include <LibWebCommon/Infra/CharacterTypes.h>
 #include <LibWebCommon/Infra/Strings.h>
 
@@ -162,6 +171,12 @@ namespace Web::DOM {
 
 #if ARCH(X86_64) && !defined(AK_OS_WINDOWS)
 static_assert(sizeof(Node) == 96);
+
+// NB: The C++ classes whose children changed steps are in Rust pass the kind of the change on as this cast.
+static_assert(to_underlying(Node::ChildrenChangedMetadata::Type::Inserted) == to_underlying(RustFFI::ChildrenChangeKind::Inserted));
+static_assert(to_underlying(Node::ChildrenChangedMetadata::Type::Removal) == to_underlying(RustFFI::ChildrenChangeKind::Removal));
+static_assert(to_underlying(Node::ChildrenChangedMetadata::Type::AllChildrenRemoved) == to_underlying(RustFFI::ChildrenChangeKind::AllChildrenRemoved));
+static_assert(to_underlying(Node::ChildrenChangedMetadata::Type::Mutation) == to_underlying(RustFFI::ChildrenChangeKind::Mutation));
 #endif
 
 // NB: libweb_rust follows the compressed node pointers of the cores with a copy of the heap region base of its own,
@@ -344,7 +359,6 @@ void Node::visit_edges(Cell::Visitor& visitor)
 void Node::visit_cxx_slot_edges(Cell::Visitor& visitor)
 {
     visit_preserved_wrapper_edges(visitor);
-    visit_data_edges(visitor);
     if (m_rare_data)
         m_rare_data->visit_edges(visitor);
 }
@@ -2176,32 +2190,6 @@ WebIDL::ExceptionOr<void> Node::replace_with_html(Utf16String const& html, Bindi
     return HTML::filter_and_replace_with_html(*parent, *this, html.utf16_view(), &options, HTML::FragmentParserMode::Safe);
 }
 
-// https://html.spec.whatwg.org/multipage/xhtml.html#parsing-xhtml-fragments
-// NB: libweb_rust walks the tree, see Rust/src/dom/queries.rs.
-Vector<Utf16FlyString> Node::get_in_scope_prefixes() const
-{
-    Vector<Utf16FlyString> prefixes;
-    RustFFI::rust_dom_get_in_scope_prefixes(this, &prefixes, [](void* prefixes, RustFFI::InScopePrefixKind kind, size_t string) {
-        auto& list = *static_cast<Vector<Utf16FlyString>*>(prefixes);
-        switch (kind) {
-        case RustFFI::InScopePrefixKind::Xml:
-            list.append("xml"_utf16_fly_string);
-            return;
-        case RustFFI::InScopePrefixKind::Xmlns:
-            list.append("xmlns"_utf16_fly_string);
-            return;
-        case RustFFI::InScopePrefixKind::Empty:
-            list.append(""_utf16_fly_string);
-            return;
-        case RustFFI::InScopePrefixKind::String:
-            list.append(Utf16FlyString::from_raw(string));
-            return;
-        }
-        VERIFY_NOT_REACHED();
-    });
-    return prefixes;
-}
-
 // https://dom.spec.whatwg.org/#locate-a-namespace
 static Optional<Utf16String> located_namespace(RustFFI::LocatedNamespace located)
 {
@@ -2621,6 +2609,19 @@ void web_mutation_observer_enqueue_records(size_t type, void* target, RustFFI::M
 void web_mutation_observer_append_to_transient_node_set(MutationObserver* observer, void* node);
 }
 
+// NB: Only the focused select takes typed keys, so one type-ahead search serves every select, rather than each select
+//     holding one of its own.
+struct TypeAheadSearch {
+    UniqueNodeID select;
+    HTML::SelectTypeAhead search;
+};
+
+static TypeAheadSearch& type_ahead_search()
+{
+    static NeverDestroyed<TypeAheadSearch> search;
+    return *search;
+}
+
 class RustDOMHooks {
 public:
     // https://dom.spec.whatwg.org/#concept-node-insert
@@ -2628,10 +2629,6 @@ public:
     static void begin_insertion(Node* parent, Node* node)
     {
         auto& document = parent->document();
-
-        // NB: Mutations during a recorded editing command must go through the Editing proxy functions.
-        if (auto history = document.editing_history_if_exists())
-            history->notify_dom_mutation();
 
         // OPTIMIZATION: Geometry reads defer replayable selector facts, but a tree mutation changes
         //               authoritative relationships. Consume that style-change boundary while the old
@@ -2809,11 +2806,6 @@ public:
         as<Element>(*element).schedule_list_item_renumber_for_list_owner();
     }
 
-    static void list_box_options_changed(Node* select)
-    {
-        as<HTML::HTMLSelectElement>(*select).list_box_options_did_change();
-    }
-
     // NB: The parser's insertions leave the list numbering alone, see RustFFI::InsertionKind::Parser.
     static void schedule_list_item_renumbering(ReadonlySpan<GC::Ref<Node>> nodes)
     {
@@ -2832,13 +2824,7 @@ public:
     // https://dom.spec.whatwg.org/#concept-node-remove
     static RustFFI::ChildrenRemoval begin_removing_all_children(Node* parent)
     {
-        auto& document = parent->document();
-
-        // NB: Mutations during a recorded editing command must go through the Editing proxy functions.
-        if (auto history = document.editing_history_if_exists())
-            history->notify_dom_mutation();
-
-        document.flush_deferred_style_change_event();
+        parent->document().flush_deferred_style_change_event();
 
         RustFFI::ChildrenRemoval children_removal {};
         children_removal.a_child_holds_a_propagating_state_source = CSS::Invalidation::descendants_hold_a_propagating_state_source(*parent);
@@ -2871,13 +2857,8 @@ public:
         auto& document = node->document();
 
         // NB: The removal of all children did this for each of them, see begin_removing_all_children().
-        if (!children_removal) {
-            // NB: Mutations during a recorded editing command must go through the Editing proxy functions.
-            if (auto history = document.editing_history_if_exists())
-                history->notify_dom_mutation();
-
+        if (!children_removal)
             document.flush_deferred_style_change_event();
-        }
         RustFFI::RemovalFacts facts {};
         facts.was_connected = node->is_connected();
         facts.was_tracked_by_style_engine = node->is_tracked_by_style_engine();
@@ -3063,6 +3044,12 @@ public:
         // 6. Set copy’s shadow root’s keep custom element registry null to node’s shadow root’s keep custom element
         //    registry null.
         copy_element.shadow_root()->set_keep_custom_element_registry_null(node_element.shadow_root()->keep_custom_element_registry_null());
+
+        // AD-HOC: The copy is not custom yet, so attaching its shadow root did not make it available to element
+        //         internals. Other engines copy that from node's shadow root, so a cloned custom element's internals
+        //         reach the shadow root it was cloned with.
+        if (node_element.shadow_root()->available_to_element_internals())
+            copy_element.shadow_root()->set_available_to_element_internals(true);
 
         // NB: libweb_rust runs step 7, see Rust/src/dom/clone.rs.
         *shadow_root_copy = copy_element.shadow_root();
@@ -3375,9 +3362,9 @@ public:
         };
         auto generated_content = [&](CSS::PseudoElement pseudo_element) {
             auto const& element = as<Element>(*node);
-            // FIXME: Do we need to update layout before checking this? If so we can avoid using the unsafe layout node
-            //        getter here.
-            if (!element.pseudo_element_unsafe_layout_node(context.read, pseudo_element))
+            // NB: The generated content of a pseudo-element is only known once layout has built its box.
+            const_cast<Document&>(*context.document).update_layout(UpdateLayoutReason::NodeNameOrDescription);
+            if (!element.pseudo_element_layout_node(context.read, pseudo_element))
                 return false;
             // NB: The build that registers this box also resolves its content — and it stays put until the box is
             //     rebuilt. So, a registered box in an up-to-date layout tree always has one.
@@ -3447,6 +3434,23 @@ public:
                     append(list, const_cast<Node*>(labels->item(i)));
             }
             return;
+        }
+        VERIFY_NOT_REACHED();
+    }
+
+    static AbstractRange* create_range(Node* start_node, u32 start_offset, Node* end_node, u32 end_offset)
+    {
+        return Range::create(*start_node, start_offset, *end_node, end_offset).ptr();
+    }
+
+    static void* cached_text_segmenter(Node* text, RustFFI::TextSegmenterGranularity granularity)
+    {
+        auto& character_data = as<CharacterData>(*text);
+        switch (granularity) {
+        case RustFFI::TextSegmenterGranularity::Grapheme:
+            return &character_data.grapheme_segmenter();
+        case RustFFI::TextSegmenterGranularity::Word:
+            return &character_data.word_segmenter();
         }
         VERIFY_NOT_REACHED();
     }
@@ -3613,10 +3617,23 @@ public:
             case RustFFI::CreatedElementName::Title:
             case RustFFI::CreatedElementName::SvgTitle:
                 return HTML::TagNames::title;
+            case RustFFI::CreatedElementName::Div:
+                return HTML::TagNames::div;
+            case RustFFI::CreatedElementName::Slot:
+                return HTML::TagNames::slot;
+            case RustFFI::CreatedElementName::Svg:
+                return SVG::TagNames::svg;
+            case RustFFI::CreatedElementName::SvgPath:
+                return SVG::TagNames::path;
+            case RustFFI::CreatedElementName::Li:
+                return HTML::TagNames::li;
+            case RustFFI::CreatedElementName::Span:
+                return HTML::TagNames::span;
             }
             VERIFY_NOT_REACHED();
         }();
-        auto namespace_ = name == RustFFI::CreatedElementName::SvgTitle ? Namespace::SVG : Namespace::HTML;
+        auto is_svg = name == RustFFI::CreatedElementName::SvgTitle || name == RustFFI::CreatedElementName::Svg || name == RustFFI::CreatedElementName::SvgPath;
+        auto namespace_ = is_svg ? Namespace::SVG : Namespace::HTML;
         // NB: No custom element definition has the name of an HTML or SVG element, so creating one runs no script, and
         //     throws nothing.
         return MUST(DOM::create_element(as<Document>(*document), local_name, namespace_)).ptr();
@@ -3775,14 +3792,9 @@ public:
         return as<Document>(*document).is_fully_active();
     }
 
-    static bool clear_search_input_of_cancel_button(Node* button)
+    static bool is_search_cancel_button(Node* button)
     {
-        auto& element = as<HTML::HTMLButtonElement>(*button);
-        if (element.associated_shadow_host_pseudo_element() != CSS::PseudoElement::WebkitSearchCancelButton)
-            return false;
-        if (auto root = element.containing_shadow_root())
-            as<HTML::HTMLInputElement>(*root->host()).clear_search_value();
-        return true;
+        return as<HTML::HTMLButtonElement>(*button).associated_shadow_host_pseudo_element() == CSS::PseudoElement::WebkitSearchCancelButton;
     }
 
     static u16 constraint_flags(Node* element, u16 wanted)
@@ -3803,6 +3815,11 @@ public:
     static bool input_step(Node* input, RustFFI::InputStep step, bool flag)
     {
         return as<HTML::HTMLInputElement>(*input).run_input_step(step, flag);
+    }
+
+    static void input_type_changed(Node* input, u8 new_state)
+    {
+        as<HTML::HTMLInputElement>(*input).input_type_changed(static_cast<HTML::HTMLInputElement::TypeAttributeState>(new_state));
     }
 
     static void text_area_step(Node* text_area, RustFFI::TextAreaStep step)
@@ -3844,12 +3861,11 @@ public:
         case RustFFI::FormStep::ShowValidationMessage:
             return as<HTML::HTMLElement>(*target).show_validation_message();
         case RustFFI::FormStep::SetUserValidity:
-            // NB: Only input, select and textarea elements have a user validity flag.
+            // NB: Only input, select and textarea elements have a user validity flag, and libweb_rust keeps that of a
+            //     select element.
             //     See https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#user-validity
             if (auto* input = as_if<HTML::HTMLInputElement>(*target))
                 input->set_user_validity(flag);
-            else if (auto* select = as_if<HTML::HTMLSelectElement>(*target))
-                select->set_user_validity(flag);
             else if (auto* text_area = as_if<HTML::HTMLTextAreaElement>(*target))
                 text_area->set_user_validity(flag);
             return false;
@@ -3877,10 +3893,6 @@ public:
             return as<Document>(*target).encoding_or_default().into_raw();
         case RustFFI::FormString::DocumentUrl:
             return as<Document>(*target).url_string_for_bindings().into_raw();
-        case RustFFI::FormString::SelectedCoordinate: {
-            auto [x, y] = as<HTML::HTMLInputElement>(*target).selected_coordinate();
-            return Utf16String::formatted("{},{}", x, y).into_raw();
-        }
         case RustFFI::FormString::OptionalValue:
             if (auto value = as<HTML::HTMLElement>(*target).optional_value(); value.has_value())
                 return move(*value).into_raw();
@@ -3946,11 +3958,6 @@ public:
         switch (step) {
         case RustFFI::PopoverStep::SetImplicitAnchorElement:
             as<Element>(*node).set_implicit_anchor_element(as_if<Element>(argument));
-            return nullptr;
-        case RustFFI::PopoverStep::FocusedArea:
-            return as<Document>(*node).focused_area().ptr();
-        case RustFFI::PopoverStep::RunFocusingStepsWithoutScrolling:
-            HTML::run_focusing_steps(node, nullptr, HTML::FocusTrigger::Other, HTML::ScrollIntoView::No);
             return nullptr;
         case RustFFI::PopoverStep::VisibilityStateChangedToShowing:
         case RustFFI::PopoverStep::VisibilityStateChangedToHidden:
@@ -4031,9 +4038,25 @@ public:
         return dialog->dispatch_event(Event::create(HTML::EventNames::cancel, { .cancelable = cancelable }, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(*dialog))));
     }
 
-    static bool is_editable_or_editing_host(Node* element)
+    static void update_layout_for_caret_navigation(Node* node)
     {
-        return as<Element>(*element).is_editable_or_editing_host();
+        node->document().update_layout_if_needed_for_node(*node, UpdateLayoutReason::CursorLineNavigation);
+    }
+
+    static Node* node_for_style_node(Node* document, u32 style_node)
+    {
+        return as<Document>(*document).style_computer().node_for_style_node(CSS::StyleNodeID { style_node }).ptr();
+    }
+
+    static void const* resolved_value(Node* element, u16 property)
+    {
+        auto value = Editing::resolved_value(*element, static_cast<CSS::PropertyID>(property));
+        return value ? CSS::StyleValueFFI::rust_style_value_retain(value->rust_style_value_data()) : nullptr;
+    }
+
+    static void const* inline_style_declarations(Node* element)
+    {
+        return as<Element>(*element).inline_style_declarations();
     }
 
     static void fire_an_untrusted_synthetic_click_event(Node* element)
@@ -4041,12 +4064,290 @@ public:
         HTML::HTMLElement::fire_a_synthetic_pointer_event(HTML::EventNames::click, as<Element>(*element), HTML::HTMLElement::NotTrusted::Yes);
     }
 
+    // The top-level traversable whose currently focused area the focus algorithms compare against.
+    static GC::Ptr<HTML::Navigable> focus_root(Document& document)
+    {
+        if (!document.browsing_context())
+            return nullptr;
+        auto navigable = document.navigable();
+        if (!navigable)
+            return nullptr;
+        return navigable->top_level_traversable();
+    }
+
+    static GC::Ptr<HTML::Navigable> navigable_of_focused_area(Node& focused_area)
+    {
+        if (auto* container = as_if<HTML::NavigableContainer>(focused_area)) {
+            if (auto content_navigable = container->content_navigable(); content_navigable && !is<HTML::LocalNavigable>(*content_navigable))
+                return content_navigable;
+        }
+        return focused_area.document().navigable();
+    }
+
+    // https://html.spec.whatwg.org/multipage/interaction.html#focusable-area
+    static bool is_focusable_scroll_container(Element& element)
+    {
+        // The scrollable regions of elements that are being rendered and are not inert.
+        if (!element.meets_focusable_area_rendering_requirements())
+            return false;
+
+        // NB: An actually disabled element is no focusable area, not even as a scrollable region. Nor is a scroller in a
+        //     form control's own shadow tree, since the control takes the focus for it.
+        if (RustFFI::rust_html_is_actually_disabled(&element))
+            return false;
+        if (auto shadow_root = element.containing_shadow_root(); shadow_root && shadow_root->is_user_agent_internal())
+            return false;
+
+        // NB: Only a box whose overflow is auto or scroll can be scrolled by the user, so no other element needs layout.
+        auto reset_bits = element.style_reset_bits();
+        if (!reset_bits.has_value())
+            return false;
+        auto is_user_scrollable = [](CSS::Overflow overflow) { return overflow == CSS::Overflow::Auto || overflow == CSS::Overflow::Scroll; };
+        if (!is_user_scrollable(CSS::overflow_x_from_reset_bits(*reset_bits)) && !is_user_scrollable(CSS::overflow_y_from_reset_bits(*reset_bits)))
+            return false;
+
+        auto& document = element.document();
+        Layout::ForcedReadScope read { document };
+        document.update_layout(UpdateLayoutReason::ElementIsFocusableScrollContainer);
+        auto const* layout_node = element.layout_node(read);
+        return layout_node && Painting::has_committed_box(*layout_node) && Painting::could_be_scrolled_by_wheel_event(*layout_node);
+    }
+
     static bool focus_step(Node* node, RustFFI::FocusStep step, Node** result)
     {
-        GC::Ptr<Node> node_result;
-        auto answer = HTML::run_focus_step(*node, step, node_result);
-        *result = node_result.ptr();
-        return answer;
+        *result = nullptr;
+        switch (step) {
+        case RustFFI::FocusStep::IsFocusable:
+            return node->is_focusable();
+        case RustFFI::FocusStep::IsFocusableScrollContainer:
+            return is_focusable_scroll_container(as<Element>(*node));
+        case RustFFI::FocusStep::HasFocusableViewport: {
+            auto& document = as<Document>(*node);
+            return document.browsing_context() && !document.is_inert();
+        }
+        case RustFFI::FocusStep::AllowFocus:
+            return as<Document>(*node).allow_focus();
+        case RustFFI::FocusStep::ContentNavigableFocusableArea:
+            if (!as<HTML::NavigableContainer>(*node).meets_focusable_area_rendering_requirements())
+                return false;
+            return focus_step(node, RustFFI::FocusStep::ContentNavigableActiveDocument, result);
+        case RustFFI::FocusStep::ContentNavigableActiveDocument: {
+            auto& navigable_container = as<HTML::NavigableContainer>(*node);
+            auto content_navigable = navigable_container.content_navigable();
+            if (!content_navigable)
+                return false;
+            // NB: The active document of a navigable another process hosts is there. The focusing steps focus it
+            //     through its container.
+            if (auto* local_navigable = as_if<HTML::LocalNavigable>(*content_navigable))
+                *result = local_navigable->active_document().ptr();
+            else
+                *result = &navigable_container;
+            return true;
+        }
+        case RustFFI::FocusStep::CurrentlyFocusedAreaOfFocusRoot:
+            // NB: Without system focus, the area the tab's focused navigable shows: where focus would be with system
+            //     focus. Starting at the focused navigable means a focused area another process took focus from
+            //     doesn't count as focused.
+            if (auto root = focus_root(as<Document>(*node))) {
+                *result = root->page().client().has_focus()
+                    ? root->currently_focused_area().ptr()
+                    : root->focused_area_shown_by_focused_navigable_regardless_of_system_focus().ptr();
+            }
+            return false;
+        case RustFFI::FocusStep::ClearAutofocusCandidatesOfTopDocument: {
+            // https://html.spec.whatwg.org/multipage/interactive-elements.html#dialog-focusing-steps
+            // 7. Let topDocument be control's node navigable's top-level traversable's active document.
+            // NB: A focus event handler can move control into a document without a navigable.
+            auto navigable = node->navigable();
+            if (!navigable)
+                return false;
+            auto* top_level_traversable = as_if<HTML::LocalNavigable>(*navigable->top_level_traversable());
+            if (!top_level_traversable)
+                return false;
+            auto top_document = top_level_traversable->active_document();
+
+            // 8. If control's node document's origin is not the same as the origin of topDocument, then return.
+            if (!top_document || !node->document().origin().is_same_origin(top_document->origin()))
+                return false;
+
+            // 9. Empty topDocument's autofocus candidates.
+            top_document->autofocus_candidates().clear();
+
+            // 10. Set topDocument's autofocus processed flag to true.
+            top_document->set_autofocus_processed_flag(true);
+            return false;
+        }
+        case RustFFI::FocusStep::FocusedArea:
+            *result = as<Document>(*node).focused_area().ptr();
+            return false;
+        case RustFFI::FocusStep::CurrentlyFocusedAreaOfTopLevelTraversable: {
+            auto root = focus_root(as<Document>(*node));
+            if (!root)
+                return false;
+            *result = root->currently_focused_area().ptr();
+            return true;
+        }
+        case RustFFI::FocusStep::ParentNavigableContainer: {
+            auto navigable = node->navigable();
+            if (!navigable || !navigable->parent())
+                return false;
+            *result = navigable->container().ptr();
+            return true;
+        }
+        case RustFFI::FocusStep::IsTopLevelDocument: {
+            auto navigable = node->navigable();
+            return navigable && !navigable->parent();
+        }
+        case RustFFI::FocusStep::PageHasSystemFocus:
+            return node->document().page().client().has_focus();
+        case RustFFI::FocusStep::NavigableHasSystemFocus: {
+            auto navigable = node->navigable();
+            return navigable && navigable->is_focused();
+        }
+        case RustFFI::FocusStep::IsActiveDocumentOfFocusedNavigable: {
+            auto navigable = node->document().page().hosted_focused_navigable();
+            return navigable && navigable->active_document().ptr() == node;
+        }
+        case RustFFI::FocusStep::SetFocusedNavigable:
+            if (auto navigable = navigable_of_focused_area(*node))
+                navigable->page().set_focused_navigable(*navigable);
+            return false;
+        case RustFFI::FocusStep::FocusedContainerHasExplicitFocus:
+            return as<Document>(*node).focused_container_has_explicit_focus();
+        case RustFFI::FocusStep::ShouldIndicateFocus:
+            return as<Element>(*node).should_indicate_focus();
+        case RustFFI::FocusStep::AHandlerMayReadStyleDuringBlur: {
+            auto listens = [](EventTarget const& target) {
+                return target.has_event_listener(HTML::EventNames::blur) || target.has_event_listener(HTML::EventNames::focusout);
+            };
+            for (Node* ancestor = node; ancestor; ancestor = ancestor->flat_tree_parent()) {
+                if (listens(*ancestor))
+                    return true;
+            }
+            return listens(node->document()) || listens(HTML::relevant_window(*node));
+        }
+        case RustFFI::FocusStep::FocusedAreaBelowLocalRoot: {
+            auto* local_navigable = as_if<HTML::LocalNavigable>(node->navigable().ptr());
+            if (!local_navigable)
+                return false;
+            auto local_root = local_navigable->local_root();
+            if (local_root.ptr() == local_navigable->top_level_traversable().ptr())
+                return false;
+            *result = local_root->currently_focused_area_shown_by_focused_navigable().ptr();
+            return true;
+        }
+        case RustFFI::FocusStep::SequentialFocusNavigationStartingPoint:
+            *result = as<Document>(*node).sequential_focus_navigation_starting_point().ptr();
+            return true;
+        }
+        VERIFY_NOT_REACHED();
+    }
+
+    static void focus_action(Node* node, RustFFI::FocusAction action, Node* other, u8 value)
+    {
+        static_assert(to_underlying(HTML::FocusTrigger::Click) == to_underlying(RustFFI::FocusTrigger::Click));
+        static_assert(to_underlying(HTML::FocusTrigger::Key) == to_underlying(RustFFI::FocusTrigger::Key));
+        static_assert(to_underlying(HTML::FocusTrigger::Script) == to_underlying(RustFFI::FocusTrigger::Script));
+        static_assert(to_underlying(HTML::FocusTrigger::Other) == to_underlying(RustFFI::FocusTrigger::Other));
+
+        switch (action) {
+        case RustFFI::FocusAction::FireFocusEvent:
+        case RustFFI::FocusAction::FireBlurEvent:
+        case RustFFI::FocusAction::FireFocusinEvent:
+        case RustFFI::FocusAction::FireFocusoutEvent: {
+            // https://html.spec.whatwg.org/multipage/interaction.html#fire-a-focus-event
+            auto const& event_name = [&]() -> Utf16FlyString const& {
+                switch (action) {
+                case RustFFI::FocusAction::FireFocusEvent:
+                    return HTML::EventNames::focus;
+                case RustFFI::FocusAction::FireBlurEvent:
+                    return HTML::EventNames::blur;
+                case RustFFI::FocusAction::FireFocusinEvent:
+                    return HTML::EventNames::focusin;
+                default:
+                    return HTML::EventNames::focusout;
+                }
+            }();
+            UIEvents::UIEventInit focus_event_init {};
+            focus_event_init.bubbles = action == RustFFI::FocusAction::FireFocusinEvent || action == RustFFI::FocusAction::FireFocusoutEvent;
+            focus_event_init.composed = true;
+            auto& view = HTML::relevant_window(node->document());
+            focus_event_init.view = view.window();
+            GC::Ref<EventTarget> target = *node;
+            if (value)
+                target = view;
+            auto focus_event = UIEvents::create_focus_event(event_name, focus_event_init, other, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(view)));
+            target->dispatch_event(focus_event);
+            return;
+        }
+        case RustFFI::FocusAction::SetFocusedArea:
+            as<Document>(*node).set_focused_area(other, value ? Document::InvalidateFocusPseudoClasses::Yes : Document::InvalidateFocusPseudoClasses::No);
+            return;
+        case RustFFI::FocusAction::SetFocusedContainerHasExplicitFocus:
+            as<Document>(*node).set_focused_container_has_explicit_focus(true);
+            return;
+        case RustFFI::FocusAction::SetFocusChangedDuringOngoingNavigation:
+            HTML::relevant_window(*node).navigation()->set_focus_changed_during_ongoing_navigation(value != 0);
+            return;
+        case RustFFI::FocusAction::RequestFocusVisibilityForFocusedElement:
+            as<Document>(*node).request_focus_visibility_for_focused_element(value != 0);
+            return;
+        case RustFFI::FocusAction::RecordFocusTrigger: {
+            auto focus_trigger = static_cast<HTML::FocusTrigger>(value & 0xf);
+            auto focus_visibility = static_cast<RustFFI::RequestedFocusVisibility>(value >> 4);
+            auto& document = node->document();
+            document.set_last_focus_trigger(focus_trigger);
+            Optional<bool> focus_visible;
+            if (focus_visibility != RustFFI::RequestedFocusVisibility::Unspecified)
+                focus_visible = focus_visibility == RustFFI::RequestedFocusVisibility::Visible;
+            document.set_requested_focus_visibility(node, focus_visible);
+            if (focus_trigger == HTML::FocusTrigger::Click || focus_trigger == HTML::FocusTrigger::Key)
+                document.set_last_user_focus_was_by_pointer(focus_trigger == HTML::FocusTrigger::Click);
+            return;
+        }
+        case RustFFI::FocusAction::ScrollIntoView: {
+            HTML::ScrollIntoViewOptions scroll_options;
+            auto scroll_mode = ScrollIntoViewMode::Always;
+            if (value) {
+                scroll_options.block = Bindings::ScrollLogicalPosition::Center;
+                scroll_options.inline_ = Bindings::ScrollLogicalPosition::Center;
+                scroll_mode = ScrollIntoViewMode::IfNeeded;
+            } else {
+                scroll_options.block = Bindings::ScrollLogicalPosition::Nearest;
+                scroll_options.inline_ = Bindings::ScrollLogicalPosition::Nearest;
+            }
+            (void)as<Element>(*node).scroll_into_view(scroll_options, {}, scroll_mode);
+            return;
+        }
+        case RustFFI::FocusAction::RequestFocusingStepsForRemoteNavigable: {
+            auto& container = as<HTML::NavigableContainer>(*node);
+            container.document().page().client().request_focusing_steps_for_remote_navigable(as<HTML::RemoteNavigable>(*container.content_navigable()), static_cast<HTML::FocusTrigger>(value));
+            return;
+        }
+        case RustFFI::FocusAction::PublishFocusState: {
+            auto& element = as<Element>(*node);
+            bool focused = value & 1;
+            for (auto const& focused_element : SelectorMatching::elements_that_have_the_focus(&element))
+                CSS::record_element_state_changed(*focused_element, CSS::PseudoClass::Focus, focused);
+            if (value & 2)
+                CSS::record_element_state_changed(element, CSS::PseudoClass::FocusVisible, focused);
+            return;
+        }
+        case RustFFI::FocusAction::InvalidateFocusPseudoClasses:
+            CSS::Invalidation::invalidate_style_after_pseudo_class_state_change(CSS::PseudoClass::Focus, node, other);
+            CSS::Invalidation::invalidate_style_after_pseudo_class_state_change(CSS::PseudoClass::FocusVisible, node, other);
+            return;
+        case RustFFI::FocusAction::UnsetSequentialFocusNavigationStartingPoint:
+            as<Document>(*node).move_sequential_focus_navigation_starting_point_to(nullptr);
+            return;
+        }
+        VERIFY_NOT_REACHED();
+    }
+
+    static void record_focus_within_state(Node const** elements, size_t count, bool matches)
+    {
+        for (size_t i = 0; i < count; ++i)
+            CSS::record_element_state_changed(const_cast<Element&>(as<Element>(*elements[i])), CSS::PseudoClass::FocusWithin, matches);
     }
 
     static bool fullscreen_step(Node* node, RustFFI::FullscreenStep step, bool flag)
@@ -4161,11 +4462,6 @@ public:
         VERIFY_NOT_REACHED();
     }
 
-    static bool bounding_client_rect_contains(Node* element, double x, double y)
-    {
-        return as<Element>(*element).get_bounding_client_rect().to_type<double>().contains(x, y);
-    }
-
     static double marquee_step(Node* marquee, RustFFI::MarqueeStep step, double value, u64 generation)
     {
         auto& element = as<HTML::HTMLElement>(*marquee);
@@ -4202,13 +4498,13 @@ public:
         }
         // The sizes leave out transforms, as the translation of the mover does.
         case RustFFI::MarqueeStep::ContainerWidth:
-            return as<HTML::HTMLElement>(container()).offset_width();
+            return RustFFI::rust_dom_element_layout_metric(&container(), RustFFI::LayoutMetric::OffsetWidth);
         case RustFFI::MarqueeStep::ContainerHeight:
-            return as<HTML::HTMLElement>(container()).offset_height();
+            return RustFFI::rust_dom_element_layout_metric(&container(), RustFFI::LayoutMetric::OffsetHeight);
         case RustFFI::MarqueeStep::MoverWidth:
-            return as<HTML::HTMLElement>(mover()).offset_width();
+            return RustFFI::rust_dom_element_layout_metric(&mover(), RustFFI::LayoutMetric::OffsetWidth);
         case RustFFI::MarqueeStep::MoverHeight:
-            return as<HTML::HTMLElement>(mover()).offset_height();
+            return RustFFI::rust_dom_element_layout_metric(&mover(), RustFFI::LayoutMetric::OffsetHeight);
         case RustFFI::MarqueeStep::MoveHorizontally:
             mover().set_attribute_value(HTML::AttributeNames::style, Utf16String::formatted("translate: {}px", value));
             return 0;
@@ -4342,12 +4638,146 @@ public:
 
     static void option_step(Node* option, RustFFI::OptionStep step)
     {
-        HTML::HTMLSelectElement::option_step(as<HTML::HTMLOptionElement>(*option), step);
+        auto& element = as<HTML::HTMLOptionElement>(*option);
+        auto selected = step == RustFFI::OptionStep::SelectednessChangedToTrue;
+        CSS::Invalidation::invalidate_style_after_option_selected_state_change(element, selected);
+        // The accessibility tree reports this state, with nothing else about the element changing.
+        auto& document = element.document();
+        if (document.page().accessibility_interested())
+            document.invalidate_cached_accessibility_data(element);
+        document.bump_option_selectedness_version();
     }
 
-    static void select_step(Node* select, RustFFI::SelectStep step)
+    static bool select_step(Node* select, RustFFI::SelectStep step, Node* other, bool flag)
     {
-        as<HTML::HTMLSelectElement>(*select).select_step(step);
+        // NB: An option leaves the list box of its old select element where it has no new one, see
+        //     Rust/src/html/select_rendering.rs, which passes the option for the select element then.
+        if (step == RustFFI::SelectStep::RemoveShadowRootOfOption) {
+            as<Element>(*other).set_shadow_root(nullptr);
+            return false;
+        }
+        auto& element = as<HTML::HTMLSelectElement>(*select);
+        switch (step) {
+        case RustFFI::SelectStep::FireInputAndChangeEvents: {
+            // 4. Fire an event named input at element, with the bubbles and composed attributes initialized to true.
+            auto input_event = Event::create(HTML::relevant_settings_object(element), HTML::EventNames::input);
+            input_event->set_bubbles(true);
+            input_event->set_composed(true);
+            element.dispatch_event(input_event);
+
+            // 5. Fire an event named change at element, with the bubbles attribute initialized to true.
+            auto change_event = Event::create(HTML::relevant_settings_object(element), HTML::EventNames::change);
+            change_event->set_bubbles(true);
+            element.dispatch_event(change_event);
+            return false;
+        }
+        case RustFFI::SelectStep::QueueListBoxUpdate:
+            element.queue_an_element_task(HTML::Task::Source::DOMManipulation, GC::create_function(GC::Heap::the(), GC::captures(element), [](HTML::HTMLSelectElement& self) {
+                RustFFI::rust_html_select_update_list_box(&self);
+            }));
+            return false;
+        case RustFFI::SelectStep::ListenForListBoxMousedown: {
+            auto mousedown_callback = WebIDL::create_native_callback(HTML::relevant_settings_object(element), GC::create_function(GC::Heap::the(), GC::captures(element), [](HTML::HTMLSelectElement& self, Event* event) {
+                if (!event)
+                    return;
+                auto mouse_event = UIEvents::mouse_event_attributes(*event);
+                if (!mouse_event.has_value())
+                    return;
+                RustFFI::ListBoxModifiers modifiers { mouse_event->ctrl_key(), mouse_event->meta_key(), mouse_event->shift_key() };
+                RustFFI::rust_html_select_list_box_mousedown(&self, as_if<Node>(event->target().ptr()), mouse_event->button, modifiers);
+            }));
+            as<Element>(*other).add_event_listener(UIEvents::EventNames::mousedown, IDLEventListener::create(mousedown_callback), {});
+            return false;
+        }
+        case RustFFI::SelectStep::OpenStateChanged:
+            CSS::Invalidation::invalidate_style_after_select_open_state_change(element, flag);
+            return false;
+        case RustFFI::SelectStep::ScrollOptionIntoView: {
+            HTML::ScrollIntoViewOptions scroll_options;
+            scroll_options.block = Bindings::ScrollLogicalPosition::Nearest;
+            scroll_options.inline_ = Bindings::ScrollLogicalPosition::Nearest;
+            as<Element>(*other).scroll_into_view(scroll_options, nullptr);
+            return false;
+        }
+        case RustFFI::SelectStep::ForgetTypeAhead:
+            HTML::forget_select_type_ahead(element);
+            return false;
+        case RustFFI::SelectStep::RemoveShadowRootOfOption:
+            VERIFY_NOT_REACHED();
+        case RustFFI::SelectStep::HasTransientActivation: {
+            auto* window = as_if<HTML::Window>(*element.document().relevant_global_event_target());
+            return window && window->has_transient_activation();
+        }
+        case RustFFI::SelectStep::ConsumeUserActivation:
+            HTML::relevant_window(element).consume_user_activation();
+            return false;
+        case RustFFI::SelectStep::IsSameOriginWithTopLevelOrigin: {
+            auto& settings = HTML::relevant_settings_object(element);
+            return settings.origin().is_same_origin(settings.top_level_origin.value());
+        }
+        case RustFFI::SelectStep::MeetsFocusableAreaRenderingRequirements:
+            return element.meets_focusable_area_rendering_requirements();
+        }
+        VERIFY_NOT_REACHED();
+    }
+
+    static void request_select_dropdown(Node* select, ReadonlySpan<RustFFI::SelectPickerItem> picker_items)
+    {
+        auto& element = as<HTML::HTMLSelectElement>(*select);
+        Vector<HTML::SelectItem> items;
+        Optional<HTML::SelectItemOptionGroup> group;
+        for (auto const& item : picker_items) {
+            auto label = Utf16String::adopt_raw(item.label);
+            auto value = Utf16String::adopt_raw(item.value);
+            switch (item.kind) {
+            case RustFFI::SelectPickerItemKind::Option: {
+                HTML::SelectItemOption option { item.id, item.selected, item.disabled, move(label), move(value) };
+                if (group.has_value())
+                    group->items.append(move(option));
+                else
+                    items.append(move(option));
+                break;
+            }
+            case RustFFI::SelectPickerItemKind::GroupStart:
+                group = HTML::SelectItemOptionGroup { move(label), {} };
+                break;
+            case RustFFI::SelectPickerItemKind::GroupEnd:
+                items.append(group.release_value());
+                break;
+            case RustFFI::SelectPickerItemKind::Separator:
+                items.append(HTML::SelectItemSeparator {});
+                break;
+            }
+        }
+
+        auto weak_element = GC::Weak<HTML::HTMLSelectElement> { element };
+        CSSPixelRect rect;
+        RustFFI::rust_dom_element_bounding_client_rect(&element, &rect);
+        auto navigable = element.document().navigable();
+        auto position = navigable->to_page_position(CSSPixelPoint { rect.x(), rect.bottom() });
+        element.document().page().did_request_select_dropdown(weak_element, navigable->local_root()->id(), position, rect.width(), move(items));
+    }
+
+    static i64 select_type_ahead(Node* select, u32 code_point, size_t count, i64 current, RustFFI::TypeAheadLabelAt label_at, void const* context)
+    {
+        auto& search = type_ahead_search();
+        if (search.select != select->unique_id())
+            search = { select->unique_id(), {} };
+        auto found = search.search.find(Utf16String::from_code_point(code_point), count, current < 0 ? Optional<size_t> {} : static_cast<size_t>(current), [&](size_t index) {
+            return Utf16String::adopt_raw(label_at(context, index));
+        });
+        return found.has_value() ? static_cast<i64>(*found) : -1;
+    }
+
+    static Node* create_user_agent_shadow_root(Node* host, bool manual_slot_assignment)
+    {
+        auto& element = as<Element>(*host);
+        auto shadow_root = ShadowRoot::create(element.document(), element, ShadowRootMode::Closed);
+        shadow_root->set_user_agent_internal(true);
+        if (manual_slot_assignment)
+            shadow_root->set_slot_assignment(SlotAssignmentMode::Manual);
+        element.set_shadow_root(shadow_root);
+        return shadow_root.ptr();
     }
 
     static void data_list_step(Node* data_list, RustFFI::DataListStep step, Node* root)
@@ -4382,15 +4812,6 @@ public:
         HTML::main_thread_event_loop().task_queue().remove_tasks_matching([&](auto const& task) {
             return task.id() == HTML::TaskID { task_id };
         });
-    }
-
-    static void event_handler_content_attribute_changed(Node* element, QualifiedName::Impl* name_parts, size_t raw_value, bool has_value)
-    {
-        QualifiedName name { *name_parts };
-        Optional<Utf16String> value;
-        if (has_value)
-            value = Utf16String::from_raw(raw_value);
-        element->element_event_handler_attribute_changed(name.local_name(), value);
     }
 
     static Node* navigable_container(Node* node)
@@ -4477,11 +4898,6 @@ public:
         return true;
     }
 
-    static void run_focusing_steps(Node* element)
-    {
-        HTML::run_focusing_steps(element);
-    }
-
     static void* create_dom_token_list(Node* element, RustFFI::TokenListAttribute attribute)
     {
         switch (attribute) {
@@ -4543,7 +4959,6 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
     .run_post_connection_steps = RustDOMHooks::run_post_connection_steps,
     .schedule_list_item_renumbering = RustDOMHooks::schedule_list_item_renumbering,
     .schedule_list_item_renumbering_for_list_owner = RustDOMHooks::schedule_list_item_renumbering_for_list_owner,
-    .list_box_options_changed = RustDOMHooks::list_box_options_changed,
     .begin_removing_all_children = RustDOMHooks::begin_removing_all_children,
     .end_removing_all_children = RustDOMHooks::end_removing_all_children,
     .prepare_removal = RustDOMHooks::prepare_removal,
@@ -4570,6 +4985,7 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
     .live_range_boundary_points_set = RustDOMHooks::live_range_boundary_points_set,
     .range_boundary_points_set = RustRangeHooks::range_boundary_points_set,
     .range_collapsed = RustRangeHooks::range_collapsed,
+    .create_range = RustDOMHooks::create_range,
     .collection_filter_matches = RustDOMHooks::collection_filter_matches,
     .collection_named_item = RustDOMHooks::collection_named_item,
     .ensure_rare_data = RustDOMHooks::ensure_rare_data,
@@ -4582,7 +4998,9 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
     .ensure_attribute_map = [](Node* element) { (void)static_cast<Element&>(*element).attributes(); },
     .trusted_types_compliant_attribute_value = RustAttributeHooks::trusted_types_compliant_attribute_value,
     .character_data_replaced = RustCharacterDataHooks::character_data_replaced,
-    .selection_range = RustCharacterDataHooks::selection_range,
+    .selection_range_changed = Selection::RustSelectionHooks::selection_range_changed,
+    .selection_moved_by_user = Selection::RustSelectionHooks::selection_moved_by_user,
+    .window_inner_height = Selection::RustSelectionHooks::window_inner_height,
     .style_engine_staged_first_input = RustDOMHooks::style_engine_staged_first_input,
     .custom_element_definition_disables_shadow = RustDOMHooks::custom_element_definition_disables_shadow,
     .construct_shadow_root = RustDOMHooks::construct_shadow_root,
@@ -4601,13 +5019,13 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .enqueue_form_associated_callback_reaction = RustDOMHooks::enqueue_form_associated_callback_reaction,
         .set_has_form_or_fieldset_element = RustDOMHooks::set_has_form_or_fieldset_element,
         .click_labeled_control = RustDOMHooks::click_labeled_control,
-        .run_focusing_steps = RustDOMHooks::run_focusing_steps,
         .create_dom_token_list = RustDOMHooks::create_dom_token_list,
         .dom_token_list_attribute_changed = RustDOMHooks::dom_token_list_attribute_changed,
         .enqueue_form_disabled_callback_reaction = RustDOMHooks::enqueue_form_disabled_callback_reaction,
         .enqueue_form_reset_callback_reaction = RustDOMHooks::enqueue_form_reset_callback_reaction,
         .run_reset_algorithm = RustDOMHooks::run_reset_algorithm,
         .create_html_element = RustDOMHooks::create_html_element,
+        .create_user_agent_shadow_root = RustDOMHooks::create_user_agent_shadow_root,
         .svg_title_element_set_text = RustDOMHooks::svg_title_element_set_text,
         .obtain_theme_color = RustDOMHooks::obtain_theme_color,
         .obtain_supported_color_schemes = RustDOMHooks::obtain_supported_color_schemes,
@@ -4624,7 +5042,6 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .set_manual_slot_assignment = RustDOMHooks::set_manual_slot_assignment,
         .invalidate_cached_accessibility_data = RustDOMHooks::invalidate_cached_accessibility_data,
         .set_link_color = RustDOMHooks::set_link_color,
-        .event_handler_content_attribute_changed = RustDOMHooks::event_handler_content_attribute_changed,
         .encoding_parse_url = RustDOMHooks::encoding_parse_url,
         .serialize_origin_of_url = RustDOMHooks::serialize_origin_of_url,
         .hyperlink_state_changed = RustDOMHooks::hyperlink_state_changed,
@@ -4637,9 +5054,11 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .meter_value_state_changed = RustDOMHooks::meter_value_state_changed,
         .invalidate_style_after_validity_change = RustDOMHooks::invalidate_style_after_validity_change,
         .is_fully_active = RustDOMHooks::is_fully_active,
-        .clear_search_input_of_cancel_button = RustDOMHooks::clear_search_input_of_cancel_button,
+        .is_search_cancel_button = RustDOMHooks::is_search_cancel_button,
         .constraint_flags = RustDOMHooks::constraint_flags,
         .input_step = RustDOMHooks::input_step,
+        .input_type_changed = RustDOMHooks::input_type_changed,
+        .format_date_time_parts = HTML::HTMLInputElement::format_date_time_parts,
         .text_area_step = RustDOMHooks::text_area_step,
         .text_control_step = RustDOMHooks::text_control_step,
         .input_string = RustDOMHooks::input_string,
@@ -4660,20 +5079,26 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .close_watcher_manager = RustDOMHooks::close_watcher_manager,
         .window_step = RustDOMHooks::window_step,
         .fire_cancel_event = RustDOMHooks::fire_cancel_event,
-        .is_editable_or_editing_host = RustDOMHooks::is_editable_or_editing_host,
+        .update_layout_for_caret_navigation = RustDOMHooks::update_layout_for_caret_navigation,
+        .node_for_style_node = RustDOMHooks::node_for_style_node,
+        .resolved_value = RustDOMHooks::resolved_value,
+        .inline_style_declarations = RustDOMHooks::inline_style_declarations,
         .fire_an_untrusted_synthetic_click_event = RustDOMHooks::fire_an_untrusted_synthetic_click_event,
         .focus_step = RustDOMHooks::focus_step,
+        .focus_action = RustDOMHooks::focus_action,
+        .record_focus_within_state = RustDOMHooks::record_focus_within_state,
         .fullscreen_step = RustDOMHooks::fullscreen_step,
         .fullscreen_node = RustDOMHooks::fullscreen_node,
         .dialog_step = RustDOMHooks::dialog_step,
         .top_layer_step = RustDOMHooks::top_layer_step,
-        .bounding_client_rect_contains = RustDOMHooks::bounding_client_rect_contains,
         .details_step = RustDOMHooks::details_step,
         .marquee_step = RustDOMHooks::marquee_step,
         .queue_toggle_event_task = RustDOMHooks::queue_toggle_event_task,
         .remove_task = RustDOMHooks::remove_task,
         .option_step = RustDOMHooks::option_step,
         .select_step = RustDOMHooks::select_step,
+        .request_select_dropdown = RustDOMHooks::request_select_dropdown,
+        .select_type_ahead = RustDOMHooks::select_type_ahead,
         .data_list_step = RustDOMHooks::data_list_step,
         .source_step = RustDOMHooks::source_step,
         .media_step = HTML::HTMLMediaElement::rust_media_step,
@@ -4684,14 +5109,60 @@ static constexpr RustFFI::DomHooks s_rust_dom_hooks {
         .script_step = HTML::HTMLOrSVGScriptElement::rust_script_step,
         .image_step = HTML::HTMLImageElement::rust_image_step,
         .image_request_step = HTML::HTMLImageElement::rust_image_request_step,
-        .queue_image_continuation = HTML::HTMLImageElement::rust_queue_image_continuation,
+        .queue_image_continuation = HTML::web_rust_html_image_queue_continuation,
+        .link_step = HTML::HTMLLinkElement::rust_link_step,
         .rendered_text_box = HTML::HTMLElement::rust_rendered_text_box,
         .aria_step = HTML::HTMLElement::rust_aria_step,
         .offset_parent_step = HTML::HTMLElement::rust_offset_parent_step,
+        .prepare_geometry_read = Element::rust_prepare_geometry_read,
+        .scroll_step = Element::rust_scroll_step,
         .html_serialization_step = RustDOMHooks::html_serialization_step,
         .accessible_name_step = RustDOMHooks::accessible_name_step,
         .accessible_name_elements = RustDOMHooks::accessible_name_elements,
         .directionality_step = RustDOMHooks::directionality_step,
+        .cached_text_segmenter = RustDOMHooks::cached_text_segmenter,
+    },
+    .editing = {
+        .dispatch_history_input_event = Editing::RustEditingHooks::dispatch_history_input_event,
+        .editing_history_state_changed = Editing::RustEditingHooks::editing_history_state_changed,
+        .create_element_named = Editing::RustEditingHooks::create_element_named,
+        .set_inline_style_property = Editing::RustEditingHooks::set_inline_style_property,
+        .parse_a_css_color = Editing::RustEditingHooks::parse_a_css_color,
+        .author_style_sheet_sets_white_space = Editing::RustEditingHooks::author_style_sheet_sets_white_space,
+        .create_contextual_fragment = Editing::RustEditingHooks::create_contextual_fragment,
+        .inline_style_without_redundant_declarations = Editing::RustEditingHooks::inline_style_without_redundant_declarations,
+        .materialized_legacy_font_color = Editing::RustEditingHooks::materialized_legacy_font_color,
+        .script_edits_for_the_user = Editing::RustEditingHooks::script_edits_for_the_user,
+        .did_make_user_edit = Editing::RustEditingHooks::did_make_user_edit,
+        .perform_clipboard_action = Editing::RustEditingHooks::perform_clipboard_action,
+        .text_content_of_html_fragment = Editing::RustEditingHooks::text_content_of_html_fragment,
+        .text_control_did_user_edit = HTML::FormAssociatedTextControlElement::did_user_edit,
+        .finish_editing_command = Editing::RustEditingHooks::finish_editing_command,
+        .request_spell_check = Editing::RustEditingHooks::request_spell_check,
+        .is_accepted_spelling_word = Editing::RustEditingHooks::is_accepted_spelling_word,
+        .spelling_markers_changed = Editing::RustEditingHooks::spelling_markers_changed,
+        .request_writing_suggestion = Editing::RustEditingHooks::request_writing_suggestion,
+        .writing_suggestion_changed = Editing::RustEditingHooks::writing_suggestion_changed,
+        .can_draw_writing_suggestion_at = Editing::RustEditingHooks::can_draw_writing_suggestion_at,
+    },
+    .key_input = {
+        .state = Web::EventHandler::key_input_state,
+        .fire_key_event = Web::EventHandler::fire_key_event,
+        .fire_text_input_event = Web::EventHandler::fire_text_input_event,
+        .fire_beforeinput_event = Web::EventHandler::fire_beforeinput_event,
+        .fire_input_event_sequence = Web::EventHandler::fire_input_event_sequence,
+        .input_events_target_edit = Web::EventHandler::input_events_target_edit,
+        .input_events_target_move = Web::EventHandler::input_events_target_move,
+        .event_handler_step = Web::EventHandler::key_input_step,
+        .content_navigable_event_handler = Web::EventHandler::content_navigable_event_handler,
+        .hosted_focused_navigable_event_handler = Web::EventHandler::hosted_focused_navigable_event_handler,
+        .keyboard_activation_target = Web::EventHandler::keyboard_activation_target,
+        .fire_a_trusted_synthetic_click_event = Web::EventHandler::fire_a_trusted_synthetic_click_event,
+        .show_the_picker_if_applicable = Web::EventHandler::show_the_picker_if_applicable,
+        .scroll_for_key = Web::EventHandler::scroll_for_key,
+        .script_may_access_clipboard = Web::EventHandler::script_may_access_clipboard,
+        .fire_clipboard_event = Web::EventHandler::fire_clipboard_event,
+        .copy_selected_contents = Web::EventHandler::copy_selected_contents,
     },
 };
 
@@ -4702,6 +5173,16 @@ static struct RustDOMHooksRegistration {
         HTML::web_html_register_entry_list_ops();
     }
 } s_rust_dom_hooks_registration;
+
+}
+
+namespace Web::HTML {
+
+void forget_select_type_ahead(HTMLSelectElement const& select)
+{
+    if (DOM::type_ahead_search().select == select.unique_id())
+        DOM::type_ahead_search() = {};
+}
 
 }
 

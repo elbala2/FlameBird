@@ -66,6 +66,8 @@ public:
     virtual void die() override;
 
     void request_file(Web::PageId page_id, Web::FileRequest);
+    void request_extension_resource(Web::PageId page_id, URL::URL const&, Web::PageClient::ExtensionResourceCallback);
+    void drop_requested_extension_resources(Web::PageId page_id);
     void request_file_for_webdriver(Web::PageId page_id, u64 command_id, Web::FileRequest);
 
     PageHost& page_host() { return *m_page_host; }
@@ -113,8 +115,8 @@ private:
     virtual void start_worker_thread(IPC::TransportHandle worker_transport, Web::HTML::AgentType agent_type) override;
     virtual Messages::WebContentServer::GetWindowHandleResponse get_window_handle(Web::PageId page_id) override;
     virtual void set_window_handle(Web::PageId page_id, String handle) override;
-    virtual void run_webdriver_command(Web::PageId page_id, u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String name, JsonValue payload, Vector<String> arguments) override;
-    virtual void run_webdriver_bidi_command(Web::PageId page_id, u64 command_id, Web::HTML::CrossProcessId navigable_id, String method, JsonValue params) override;
+    virtual void run_webdriver_command(Web::PageId page_id, u64 command_id, Optional<Web::HTML::CrossProcessId> navigable_id, String name, JsonValue payload, Vector<String> arguments, Optional<Compositing::ScreenshotRequestId> screenshot_request_id) override;
+    virtual void run_webdriver_bidi_command(Web::PageId page_id, u64 command_id, Web::HTML::CrossProcessId navigable_id, String method, JsonValue params, Optional<Compositing::ScreenshotRequestId> screenshot_request_id) override;
     virtual void set_webdriver_bidi_session_state(Web::WebDriver::BiDiSessionState state) override;
     virtual void resolve_webdriver_bidi_network_interception(Web::Fetch::Infrastructure::FetchControllerToken controller, Web::Fetch::Engine::ContinuationId continuation, Web::Fetch::Engine::NetworkDecision decision, Optional<u64> answer_id) override;
     virtual void set_webdriver_session_config(Web::PageId page_id, Web::WebDriver::UserPromptHandler user_prompt_handler, Web::WebDriver::PageLoadStrategy page_load_strategy, bool strict_file_interactability, JsonValue timeouts) override;
@@ -296,6 +298,7 @@ private:
     virtual void set_window_size(Web::PageId page_id, Web::DevicePixelSize) override;
     virtual void did_complete_window_rect_request(Web::PageId page_id, u64 completion_id) override;
     virtual void handle_file_return(Web::PageId page_id, i32 error, Optional<IPC::File> file, i32 request_id) override;
+    virtual void handle_extension_resource_return(Web::PageId page_id, i32 request_id, Optional<ByteBuffer> data, Vector<HTTP::Header> response_headers) override;
     virtual void blob_url_entry_removed(Utf16String url) override;
     virtual void did_delete_all_cookies(Web::PageId page_id, u64 request_id) override;
     virtual void set_system_visibility_state(Web::PageId page_id, Web::HTML::VisibilityState) override;
@@ -339,8 +342,9 @@ private:
     virtual void toggle_media_picture_in_picture_state(Web::PageId page_id) override;
     virtual void toggle_media_controls_state(Web::PageId page_id) override;
 
-    virtual void take_document_screenshot(Web::PageId page_id, bool from_the_viewport) override;
-    virtual void take_dom_node_screenshot(Web::PageId page_id, Web::UniqueNodeID node_id) override;
+    virtual void take_document_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, bool from_the_viewport) override;
+    virtual void take_dom_node_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, Web::UniqueNodeID node_id) override;
+    virtual void screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId) override;
 
     virtual void request_internal_page_info(Web::PageId page_id, WebView::PageInfoType) override;
     virtual void describe_owners_of_visual_context_nodes(Web::PageId page_id, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices) override;
@@ -418,6 +422,11 @@ private:
     OwnPtr<DevToolsDebugger> m_devtools_debugger;
 
     HashMap<int, Web::FileRequest> m_requested_files {};
+    struct RequestedExtensionResource {
+        Web::PageId page_id { 0 };
+        Web::PageClient::ExtensionResourceCallback on_complete {};
+    };
+    HashMap<int, RequestedExtensionResource> m_requested_extension_resources {};
     int last_id { 0 };
 
     void enqueue_input_event(Web::QueuedInputEvent);

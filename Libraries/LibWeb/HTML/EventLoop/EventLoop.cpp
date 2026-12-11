@@ -28,10 +28,8 @@
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventLoop/FrameCompletion.h>
 #include <LibWeb/HTML/EventLoop/RenderingSchedulerCounters.h>
-#include <LibWeb/HTML/Focus.h>
 #include <LibWeb/HTML/FormAssociatedElement.h>
 #include <LibWeb/HTML/HTMLMediaElement.h>
-#include <LibWeb/HTML/ListOfAvailableImages.h>
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
@@ -855,7 +853,7 @@ static HeldTasks tasks_rendering_update_holds(Vector<GC::Root<DOM::Document>> co
         return HeldTasks::All;
     // The focus fixup of every doc whose focused area is not its viewport reads that area as the update leaves it, and
     // the Event Timing entries pending for a doc are reported as the update reaches them.
-    if (any_of(docs.span().slice(0, docs.size() - 1), [](auto const& document) { return focus_fixup_rule_may_apply(*document) || EventTiming::has_pending_event_timing_entries(*document); }))
+    if (any_of(docs.span().slice(0, docs.size() - 1), [](auto const& document) { return DOM::RustFFI::rust_html_focus_fixup_rule_may_apply(document->focused_area().ptr()) || EventTiming::has_pending_event_timing_entries(*document); }))
         return HeldTasks::All;
     // The lanes of a doc the update took in present nothing until it seals their plan, which its tasks would hold up.
     auto lanes_wait = [&](DOM::Document const& document) {
@@ -865,7 +863,7 @@ static HeldTasks tasks_rendering_update_holds(Vector<GC::Root<DOM::Document>> co
     if (any_of(docs.span().slice(0, docs.size() - 1), [&](auto const& document) { return lanes_wait(*document); }))
         return HeldTasks::All;
     auto& document = *docs.last();
-    if (document.has_resize_observers() || focus_fixup_rule_may_apply(document) || EventTiming::has_pending_event_timing_entries(document))
+    if (document.has_resize_observers() || DOM::RustFFI::rust_html_focus_fixup_rule_may_apply(document.focused_area().ptr()) || EventTiming::has_pending_event_timing_entries(document))
         return HeldTasks::OfLastDocument;
     if (lanes_wait(document))
         return HeldTasks::OfLastDocument;
@@ -1103,6 +1101,11 @@ void EventLoop::update_the_rendering()
 
     // FIXME: 5. Remove from docs all Document objects for which the user agent believes that it's preferable to skip updating the rendering for other reasons.
 
+    // AD-HOC: A style sheet link only holds the first rendering of its document, see
+    //         HTMLLinkElement::stylesheet_linked_resource_fetch_setup_steps().
+    for (auto& document : docs)
+        document->set_has_been_rendered();
+
     // FIXME: 6. For each doc of docs, reveal doc.
 
     // 7. For each doc of docs, flush autofocus candidates for doc if its node navigable is a top-level traversable.
@@ -1140,6 +1143,19 @@ void EventLoop::update_the_rendering()
     for (auto& document : docs) {
         document->update_animations_and_send_events(relative_frame_timestamp_for(*document));
     };
+
+    // AD-HOC: The documents of SVG images aren't in docs, but their animations run as the rendering updates. Running
+    //         animations keep asking for frames, so only the documents that asked since the last update need it.
+    if (!m_decoded_svg_documents_that_requested_frames.is_empty()) {
+        GC::RootVector<GC::Ref<DOM::Document>> decoded_svg_documents;
+        for (auto* document : m_decoded_svg_documents_that_requested_frames)
+            decoded_svg_documents.append(*document);
+        m_decoded_svg_documents_that_requested_frames.clear();
+        for (auto& document : decoded_svg_documents) {
+            SVG::ScopedSVGImageDocument scope { *document, SVG::ScopedSVGImageDocument::FrameRequests::RouteToCurrentImage };
+            document->update_animations_and_send_events(relative_frame_timestamp_for(*document));
+        }
+    }
 
     // AD-HOC: Marquee elements move their contents in each rendering update, as animations do.
     for (auto& document : docs)
@@ -1332,7 +1348,7 @@ static void update_style_and_layout_for_rendering(DOM::Document& document, u64 u
         // 6. If doc has active resize observations:
         if (document.has_active_resize_observations()) {
             // 1. Set resizeObserverDepth to the result of broadcasting active resize observations given doc.
-            resize_observer_depth = document.broadcast_active_resize_observations(read);
+            resize_observer_depth = document.broadcast_active_resize_observations();
 
             // 2. Continue.
             continue;
@@ -1422,11 +1438,14 @@ void EventLoop::update_the_rendering_after_style_and_layout(Vector<GC::Root<DOM:
         //         tasks of a doc whose focused area is not its viewport, so that script found the viewport focused, which
         //         needs no fixup: the next rendering update fixes up what the script focused.
         if (update_in_flight && update_in_flight->ran_script_of_beside(*document)) {
-            if (focus_fixup_rule_applies(*document))
+            if (DOM::RustFFI::rust_html_focus_fixup_rule_applies(document.ptr()))
                 document->page().client().request_frame();
             continue;
         }
-        run_focus_fixup_rule(*document);
+        if (!DOM::RustFFI::rust_html_focus_fixup_rule_applies(document.ptr()))
+            continue;
+        TemporaryExecutionContext execution_context { document->relevant_settings_object() };
+        DOM::RustFFI::rust_html_run_focus_fixup_rule(document.ptr());
     }
 
     // 18. For each doc of docs, perform pending transition operations for doc. [CSSVIEWTRANSITIONS]
@@ -1900,6 +1919,7 @@ void web_html_run_in_decoded_svg_document(DOM::Document&, void* context, void (*
 static_assert(sizeof(MicrotaskCheckpointState) == 32);
 static_assert(offsetof(MicrotaskCheckpointState, execution_pause_depth) == 4);
 static_assert(offsetof(MicrotaskCheckpointState, microtask_checkpoint_deferrals) == 8);
+static_assert(offsetof(MicrotaskCheckpointState, script_forbidden_depth) == 12);
 static_assert(offsetof(MicrotaskCheckpointState, microtasks_run) == 16);
 static_assert(offsetof(MicrotaskCheckpointState, microtask_queue_size) == 24);
 
@@ -2018,7 +2038,7 @@ void EventLoop::add_stats(JsonObject& values) const
         // NB: Unless script still holds its objects, a destroyed document that survives a collection is leaked.
         if (document->has_been_destroyed())
             ++destroyed_documents;
-        available_images += document->list_of_available_images().size();
+        available_images += DOM::RustFFI::rust_html_available_images_count(&document->list_of_available_images());
         shared_image_requests += document->shared_resource_requests().size();
         style_sheets += document->style_scope().style_sheets().size();
         font_faces += document->fonts()->set_size();
@@ -2040,6 +2060,13 @@ void EventLoop::unregister_document(Badge<DOM::Document>, DOM::Document& documen
     // This runs from the document's finalizer, so the GC may already have cleared our weak pointer to it, as well as to
     // any other document dying in the same collection.
     m_documents.remove_all_matching([&](auto const& entry) { return !entry || entry.ptr().ptr() == &document; });
+    m_decoded_svg_documents_that_requested_frames.remove(&document);
+}
+
+void EventLoop::decoded_svg_document_with_animations_did_request_frame(DOM::Document& document)
+{
+    VERIFY(document.is_decoded_svg());
+    m_decoded_svg_documents_that_requested_frames.set(&document);
 }
 
 void EventLoop::document_navigable_did_change(Badge<DOM::Document>)

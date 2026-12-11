@@ -14,11 +14,13 @@ use libjs_rust::api::{
     Value, Vm,
 };
 
-use crate::bindings::CallContext;
 use crate::bindings::conversions::{ToJs, to_dom_string};
 use crate::bindings::interface::{SecurityCheckType, Wrappable, allocate, this_implementation, wrap};
 use crate::bindings::maplike::Maplike;
 use crate::bindings::promise::{promise_from_abi, promise_realm, resolve_promise};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::world::StoredValue;
+use crate::bindings::world::with_call_context;
 
 // https://w3c.github.io/webrtc-stats/#dom-rtcstats
 #[cfg_attr(
@@ -63,16 +65,22 @@ impl Maplike for RTCStatsReport {
         Ok(Value::from_bool(map.iter().any(|entry| entry.0 == key)))
     }
 
-    fn map_entries(&self, cx: &CallContext) -> Gc<Map> {
+    fn map_entries(&self, cx: &BrandedCallContext<'_>) -> Gc<Map> {
         let map_entries = Map::create(cx.vm(), cx.realm());
         for (key, value) in &self.entries {
             let key = key.clone().to_js(cx).expect("a string converts to a JS value");
-            map_entries.map_set(cx.vm(), key, Value::from_object(*value));
+            // NB: The objects of the statistics are of the realm of the report, which script of another world sees as
+            //     clones in its own realm.
+            map_entries.map_set(
+                cx.vm(),
+                key,
+                cx.with_brand(|cx| StoredValue::from(Value::from_object(*value)).load(cx).raw()),
+            );
         }
         map_entries
     }
 
-    fn map_value(&self, _: &CallContext, key: &Utf16String) -> Option<Value> {
+    fn map_value(&self, _: &BrandedCallContext<'_>, key: &Utf16String) -> Option<Value> {
         let entry = self.entries.iter().find(|entry| &entry.0 == key)?;
         Some(Value::from_object(entry.1))
     }
@@ -117,7 +125,7 @@ pub unsafe extern "C" fn web_rust_rtc_stats_report_resolve_promise(
     let report = allocate(vm, |_| RTCStatsReport {
         entries: entries.to_vec(),
     });
-    let wrapper = wrap(&CallContext::new(vm, realm), report);
+    let wrapper = with_call_context(vm, realm, |cx| wrap(cx, report));
     resolve_promise(vm, promise, Value::from_object(wrapper));
     true
 }

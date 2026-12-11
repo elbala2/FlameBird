@@ -1,5 +1,6 @@
 const showAllTabsButton = document.querySelector("#show-all-tabs-button");
 const showSidebarButton = document.querySelector("#show-sidebar-button");
+const showHomeButton = document.querySelector("#show-home-button");
 const showMenuBar = document.querySelector("#show-menu-bar");
 // FlameBird: the scrollbars are either always shown, or overlay ones that fade away as in Firefox.
 const scrollbarStyle = document.querySelector("#scrollbar-style");
@@ -44,6 +45,7 @@ const loadSettings = settings => {
 
     showAllTabsButton.checked = !!APPEARANCE.showAllTabsButton;
     showSidebarButton.checked = !!APPEARANCE.showSidebarButton;
+    showHomeButton.checked = !!APPEARANCE.showHomeButton;
     showMenuBar.checked = !!APPEARANCE.showMenuBar;
     setSegmentedValue(scrollbarStyle, APPEARANCE.alwaysShowScrollbars ? "classic" : "overlay");
     showBookmarksBar.value = APPEARANCE.showBookmarksBar || "never";
@@ -63,6 +65,11 @@ showAllTabsButton.addEventListener("change", () => {
 
 showSidebarButton.addEventListener("change", () => {
     APPEARANCE.showSidebarButton = showSidebarButton.checked;
+    saveAppearance();
+});
+
+showHomeButton.addEventListener("change", () => {
+    APPEARANCE.showHomeButton = showHomeButton.checked;
     saveAppearance();
 });
 

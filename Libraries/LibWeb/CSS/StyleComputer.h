@@ -168,7 +168,6 @@ public:
     [[nodiscard]] bool has_animations_to_compose(DOM::AbstractElement) const;
     void stop_publishing_animated_custom_properties(DOM::AbstractElement) const;
 
-    static NonnullRefPtr<StyleValue const> compute_font_size(NonnullRefPtr<StyleValue const> const& absolutized_value, int computed_math_depth, Optional<DOM::AbstractElement> const& inheritance_parent, CSSPixels initial_font_size = InitialValues::font_size());
     static NonnullRefPtr<StyleValue const> compute_font_style(NonnullRefPtr<StyleValue const> const& absolutized_value);
     static NonnullRefPtr<StyleValue const> compute_font_weight(NonnullRefPtr<StyleValue const> const& absolutized_value, Optional<DOM::AbstractElement> const& inheritance_parent);
     static NonnullRefPtr<StyleValue const> compute_font_width(NonnullRefPtr<StyleValue const> const& absolutized_value);
@@ -241,6 +240,7 @@ public:
         bool needs_mathml_and_svg_user_agent_style_sheets { false };
         bool is_html_document { false };
         StyleSheetState const* user_style_sheet { nullptr };
+        u64 injected_user_style_sheets_version { 0 };
         bool operator==(NonAuthorStyleSheetsKey const&) const = default;
     };
     // The key the recorded sheets were collected under, if any were.

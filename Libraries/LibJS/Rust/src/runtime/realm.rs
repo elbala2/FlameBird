@@ -29,6 +29,7 @@ use crate::runtime::intrinsics::Intrinsics;
 use crate::runtime::object::allocate_object;
 use crate::runtime::realm_watchpoints::{DefaultArrayPrototypeChain, WatchedCondition};
 use crate::runtime::shape::Shape;
+use crate::runtime::weak_map::WeakMap;
 
 /// The parts of a realm the interpreter does not read.
 #[derive(Default)]
@@ -51,6 +52,10 @@ pub struct RealmStorage {
     /// Whether ToPrimitive of a String object that inherits from %String.prototype% gives its [[StringData]] (see
     /// `runtime::realm_watchpoints`).
     pub(crate) string_objects_convert_to_their_string_data: WatchedCondition,
+    /// The stack strings that the stack getter built for objects of the realm whose error data the objects of several
+    /// realms share, keyed weakly by the object. The stack getter creates the map on the first such read (see
+    /// `ErrorData::cached_string()`).
+    pub(crate) stack_strings_of_objects_with_shared_error_data: Cell<Option<Gc<WeakMap>>>,
     /// Whether this is the VM's empty realm, which nothing may fill (see `Vm::empty_realm()`).
     empty: bool,
 }
@@ -74,6 +79,9 @@ unsafe impl Trace for Realm {
             .trace(visitor);
         self.storage.string_objects_convert_to_their_string_data.trace(visitor);
         self.storage.default_array_prototype_chain.trace(visitor);
+        self.storage
+            .stack_strings_of_objects_with_shared_error_data
+            .trace(visitor);
         // NB: JIT code reads the sets through these fields, so they are visited in place, where a collection that
         //     moves the sets rewrites them.
         self.array_iterator_next_watchpoint_set.trace(visitor);
@@ -280,6 +288,25 @@ impl Realm {
     pub fn create_object<T: GcCell + Extends<Object>>(&self, vm: &Vm, build: impl FnOnce(&DeferGc<'_>) -> T) -> Gc<T> {
         let object = allocate_object(vm, build);
         object.upcast::<Object>().initialize(vm, self.as_gc());
+        object
+    }
+
+    /// create_object() for a prototype object of the builtins.
+    ///
+    /// OPTIMIZATION: The object gets its properties in a dictionary shape and then the shape of a prototype, which
+    ///               are two shapes where a transition for each property makes one for each. No other object has
+    ///               either, so the functions of its methods are made when first used (see
+    ///               Object::define_native_function()).
+    pub fn create_prototype_object<T: GcCell + Extends<Object>>(
+        &self,
+        vm: &Vm,
+        build: impl FnOnce(&DeferGc<'_>) -> T,
+    ) -> Gc<T> {
+        let object = allocate_object(vm, build);
+        let base = object.upcast::<Object>();
+        base.start_with_dictionary_shape(vm);
+        base.initialize(vm, self.as_gc());
+        base.convert_to_prototype_if_needed(vm);
         object
     }
 

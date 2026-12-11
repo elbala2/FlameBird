@@ -7,6 +7,7 @@
  */
 
 #include <AK/kmalloc.h>
+#include <LibCore/BrowserVersion.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Promise.h>
 #include <LibURL/Parser.h>
@@ -21,6 +22,7 @@
 #include <LibWebView/WebContentClient.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BookmarkPopover.h>
+#include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/CommandBar.h>
@@ -226,6 +228,10 @@ void Tab::initialize(Optional<u64> hub_view_id)
     m_view->set_window_size({ m_window->width(), m_window->height() });
     m_javascript_dialog = new JavaScriptDialog(m_view);
     m_javascript_dialog->on_page_dim_change = [this](qreal dim) { m_view->set_page_dim(dim); };
+#ifdef LADYBIRD_QT_USE_VULKAN_WINDOW
+    // The dialog dims the page by painting over it, which only shows over a page that Qt paints.
+    m_view->add_floating_surface(*m_javascript_dialog, WebContentView::FloatingSurfaceStay::UntilDismissed);
+#endif
 
     // The window's toolbar holds the address field while it shows this tab.
     m_location_edit = new LocationEdit(this, Application::settings(), make<SuggestionProvider>(m_window->is_private()));
@@ -709,7 +715,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_color_picker_dialog = new QColorDialog(QColor(current_color.red(), current_color.green(), current_color.blue()), &view());
 
         auto& dialog = *m_color_picker_dialog;
-        dialog.setWindowTitle("FlameBird");
+        dialog.setWindowTitle(BROWSER_NAME);
         dialog.setOption(QColorDialog::ShowAlphaChannel, false);
         QObject::connect(&dialog, &QColorDialog::currentColorChanged, this, [this](QColor const& color) {
             view().color_picker_update(Color(color.red(), color.green(), color.blue()), Web::HTML::ColorPickerUpdateState::Update);
@@ -771,7 +777,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
                                                     : QStringLiteral("HH:mm");
         auto* dialog = new QDialog(&view());
         m_date_picker_dialog = dialog;
-        dialog->setWindowTitle("FlameBird");
+        dialog->setWindowTitle(BROWSER_NAME);
         auto* layout = new QVBoxLayout(dialog);
 
         QCalendarWidget* calendar = nullptr;
@@ -1266,7 +1272,7 @@ void Tab::set_pinned_url(Optional<URL::URL> const& url)
     if (m_essential_id.has_value() && url.has_value()) {
         auto& store = Application::bookmark_store();
         if (auto item = store.find_item_by_id(*m_essential_id); item.has_value() && item->is_bookmark() && !item->bookmark().url.equals(*url))
-            store.edit_bookmark(*m_essential_id, *url, item->bookmark().title);
+            store.edit_bookmark(*m_essential_id, *url, item->bookmark().title, {});
     }
     auto tab_id = session_tab_id();
     if (!tab_id.has_value())
@@ -1741,7 +1747,12 @@ void Tab::show_bookmark_popover()
         if (auto page_title = view().title().to_utf8(); !page_title.is_empty())
             title = AK::move(page_title);
         m_location_edit->animate_trailing_action_change(LocationEdit::TrailingActionMotion::Pop, [&] {
-            store.add_bookmark(view().url(), AK::move(title), view().favicon_hash());
+            Application::bookmarks().add_bookmark({
+                .url = view().url(),
+                .title = AK::move(title),
+                .favicon_hash = view().favicon_hash(),
+                .favicon_is_site_fallback = view().favicon_is_root(),
+            });
         });
         bookmark = store.find_bookmark_by_url(view().url());
         just_added = BookmarkPopover::JustAdded::Yes;
@@ -1776,7 +1787,7 @@ void Tab::close_popovers()
 static QString explanation_for_page_without_site(URL::URL const& url)
 {
     if (url.scheme() == "about"sv)
-        return QStringLiteral("FlameBird pages have no site settings.");
+        return QStringLiteral(BROWSER_NAME " pages have no site settings.");
     if (url.scheme() == "file"sv)
         return QStringLiteral("Files on this computer have no site settings.");
     // NB: A page from a website can still have no origin of its own to keep settings for, for example when its
@@ -1811,7 +1822,7 @@ void Tab::show_site_settings_popover()
             m_window->new_tab_from_url(URL::Parser::basic_parse("about:settings#blocking"sv).release_value(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
         };
         // A change reaches every page of the site at once, and the panel shows it right away. It applies to the site
-        // the panel was opened for: its menu runs a nested event loop, during which the tab may move on to another.
+        // the panel was opened for, as the tab may move on to another while a menu of the panel is open.
         m_site_settings_popover->on_permission_change = [this](Web::Permissions::PermissionName name, Optional<WebView::PermissionDecision> decision) {
             view().set_site_permission(*m_site_settings_popover_origin, name, decision);
             refresh_site_settings_popover();
@@ -1872,10 +1883,7 @@ void Tab::show_private_session_popover()
     if (!m_private_session_popover) {
         m_private_session_popover = new MessagePopover(this, PRIVATE_SESSION_POPOVER_WIDTH, "Start a fresh private session?",
             "This closes all private windows and deletes history and other site data from the current private browsing session.",
-            "Cancel", "Start fresh session");
-        m_private_session_popover->on_accept = [] {
-            Application::the().restart_private_browsing_session();
-        };
+            MessagePopover::Action { "Cancel", {} }, { "Start fresh session", [] { Application::the().restart_private_browsing_session(); } });
     }
 
     m_private_session_popover->update_chrome_style(palette());
@@ -1899,7 +1907,7 @@ FindInPageWidget& Tab::ensure_find_in_page()
 {
     if (!m_find_in_page) {
         m_find_in_page = new FindInPageWidget(this, m_view);
-        m_view->add_floating_surface(*m_find_in_page);
+        m_view->add_floating_surface(*m_find_in_page, WebContentView::FloatingSurfaceStay::UntilDismissed);
         m_find_in_page->setVisible(false);
     }
     return *m_find_in_page;

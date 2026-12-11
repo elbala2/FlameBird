@@ -2784,7 +2784,9 @@ fn lay_out_run_root_and_contents<'pass>(
     }
     root.set(own_root_after_body.in_frame(own_frame, parent_frame));
 
-    if containment_facts.has_preferred_aspect_ratio() {
+    // NB: The content block size of a box that establishes an orthogonal flow is its inline size in its own frame,
+    //     which is the size transferred through its ratio rather than its content's, so the content is measured.
+    if containment_facts.has_preferred_aspect_ratio() && !parent_frame.is_orthogonal_to(own_frame) {
         result.content_block_size_for_aspect_ratio_minimum =
             content_block_size_for_aspect_ratio_minimum(&run.pass, run.box_, &result);
     }
@@ -3031,7 +3033,7 @@ fn lay_out_abspos_contained_by_run_root(
     let Some(fragments) = body_run.fragments else {
         return false;
     };
-    let mut batch = fragments.take_abspos_contained_by_root(&body_run.pass);
+    let batch = fragments.take_abspos_contained_by_root(&body_run.pass);
     if batch.is_empty() {
         return false;
     }
@@ -3040,10 +3042,25 @@ fn lay_out_abspos_contained_by_run_root(
         frame: own_frame,
     });
     // NB: Laying out an absolutely positioned box can hand the root more, such as a fixed-position descendant of one
-    //     whose containing block is the root.
-    while !batch.is_empty() {
-        lay_out_pending_abspos_children(body_run, batch);
-        batch = fragments.take_abspos_contained_by_root(&body_run.pass);
+    //     whose containing block is the root. The boxes are laid out one at a time in tree order with those, so that
+    //     each finds the boxes before it placed, which its anchor functions may refer to. A box in the top layer comes
+    //     after all of them.
+    // NB: What a box hands the root lies inside it, so it comes right after the box in tree order, before every box still
+    //     to lay out.
+    let mut ready = std::collections::VecDeque::from(batch);
+    while let Some(entry) = ready.pop_front() {
+        let handed_by = entry.child_box;
+        lay_out_pending_abspos_children(body_run, vec![entry]);
+        let mut handed = fragments.take_abspos_contained_by_root(&body_run.pass);
+        debug_assert!(handed.iter().all(|handed| {
+            body_run.pass.is_before(handed_by, handed.child_box)
+                && ready
+                    .front()
+                    .is_none_or(|queued| body_run.pass.is_before(handed.child_box, queued.child_box))
+        }));
+        while let Some(handed) = handed.pop() {
+            ready.push_front(handed);
+        }
     }
     true
 }

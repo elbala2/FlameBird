@@ -69,6 +69,7 @@ enum class ColorTheme : u8 {
 struct Appearance {
     bool show_all_tabs_button { true };
     bool show_sidebar_button { true };
+    bool show_home_button { false };
     bool show_menu_bar { false };
     // FlameBird: overlay scrollbars, which fade away as in Firefox, unless the user asks for them to stay.
     bool always_show_scrollbars { false };

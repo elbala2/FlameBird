@@ -18,6 +18,7 @@
 #include <LibWeb/CSS/PropertyNameAndID.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
+#include <LibWeb/CSS/StyleScope.h>
 #include <LibWeb/CSS/StyleSheetInvalidation.h>
 #include <LibWeb/CSS/StyleSheetState.h>
 #include <LibWeb/CSS/StyleValues/FilterStyleValue.h>
@@ -279,11 +280,26 @@ WebIDL::ExceptionOr<void> CSSStyleProperties::set_property(Utf16FlyString const&
     if (!property.has_value())
         return {};
 
+    return set_supported_property(property.release_value(), value, priority);
+}
+
+WebIDL::ExceptionOr<void> CSSStyleProperties::set_property_value(PropertyID property_id, Utf16View value)
+{
+    // 1. If the computed flag is set, then throw a NoModificationAllowedError exception.
+    if (is_computed())
+        return WebIDL::NoModificationAllowedError::create("Cannot modify properties in result of getComputedStyle()"_utf16);
+
+    // NB: Step 2 has nothing to do for a property that the caller names by its ID.
+    return set_supported_property(PropertyNameAndID::from_id(property_id), value, u""sv);
+}
+
+WebIDL::ExceptionOr<void> CSSStyleProperties::set_supported_property(PropertyNameAndID const& property, Utf16View value, Utf16View priority)
+{
     if (value.is_empty() && is_readonly())
         return WebIDL::NoModificationAllowedError::create("Cannot remove property: CSSStyleProperties is read-only."_utf16);
 
     // NB: The remaining steps are implemented in set_property_internal().
-    return set_property_internal(property.release_value(), value, priority);
+    return set_property_internal(property, value, priority);
 }
 
 // https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty
@@ -351,14 +367,25 @@ WebIDL::ExceptionOr<void> CSSStyleProperties::set_property(PropertyID property_i
 // https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-getpropertyvalue
 Utf16String CSSStyleProperties::get_property_value(Utf16FlyString const& property_name) const
 {
-    if (auto property = PropertyNameAndID::from_name(property_name); property.has_value()) {
-        if (is_computed() && !property->is_custom_property()) {
-            if (auto serialized = serialized_computed_value_from_stored_handle(property->id()); serialized.has_value())
-                return serialized.release_value();
-        }
-        if (auto style_property = get_property_internal(*property); style_property.has_value())
-            return style_property->value->to_utf16_string(is_computed() ? SerializationMode::ResolvedValue : SerializationMode::Normal);
+    if (auto property = PropertyNameAndID::from_name(property_name); property.has_value())
+        return get_supported_property_value(*property);
+
+    return {};
+}
+
+Utf16String CSSStyleProperties::get_property_value(PropertyID property_id) const
+{
+    return get_supported_property_value(PropertyNameAndID::from_id(property_id));
+}
+
+Utf16String CSSStyleProperties::get_supported_property_value(PropertyNameAndID const& property) const
+{
+    if (is_computed() && !property.is_custom_property()) {
+        if (auto serialized = serialized_computed_value_from_stored_handle(property.id()); serialized.has_value())
+            return serialized.release_value();
     }
+    if (auto style_property = get_property_internal(property); style_property.has_value())
+        return style_property->value->to_utf16_string(is_computed() ? SerializationMode::ResolvedValue : SerializationMode::Normal);
 
     return {};
 }
@@ -483,9 +510,19 @@ Optional<StyleProperty> CSSStyleProperties::get_property_internal(PropertyNameAn
                 if (!declaration.has_value())
                     return {};
 
+                // INTEROP: The resolved value of text-decoration-color is a used color, but the text-decoration shorthand
+                //          leaves out a computed currentcolor, the initial value, like other engines do.
+                auto value = declaration->value;
+                if (is_computed() && property.id() == PropertyID::TextDecoration && longhand_property_id == PropertyID::TextDecorationColor) {
+                    if (auto style = owner_node()->computed_style()) {
+                        if (auto computed_value = style->computed_style_value(PropertyID::TextDecorationColor); computed_value && computed_value->to_keyword() == Keyword::Currentcolor)
+                            value = computed_value.release_nonnull();
+                    }
+                }
+
                 // 3. Append the declaration to list.
-                longhand_values.append(declaration->value->rust_style_value_data());
-                list.append(declaration->value);
+                longhand_values.append(value->rust_style_value_data());
+                list.append(value);
 
                 if (last_important_flag.has_value() && declaration->important != *last_important_flag)
                     return {};
@@ -806,7 +843,7 @@ static Optional<Layout::NodeWithStyle*> prepare_computed_style_and_layout_for_pr
         style_or_inheritance_ancestor_depends_on_size_container_query = ancestor->element().style_depends_on_size_container_query();
     }
     bool const needs_layout_for_container_queries = style_or_inheritance_ancestor_depends_on_size_container_query
-        && !abstract_element.document().layout_is_up_to_date();
+        && (!abstract_element.document().layout_is_up_to_date() || abstract_element.document().has_style_work(read));
     if (needs_layout_for_container_queries) {
         abstract_element.document().update_layout_if_needed_for_node(abstract_element.element(), DOM::UpdateLayoutReason::ResolvedCSSStyleDeclarationProperty);
         layout_node = abstract_element.layout_node(read);
@@ -1269,6 +1306,11 @@ void CSSStyleProperties::invalidate_owners()
             sheet->invalidate_owners();
             if (rule->type() == CSSRule::Type::FontFace)
                 sheet->synchronize_fonts_after_rule_change();
+
+            // NB: The position options of boxes are made from the @position-try rules a scope publishes as it builds
+            //     its rule cache, and a change to a rule's declarations leaves no other style work that would build it.
+            if (rule->type() == CSSRule::Type::PositionTry)
+                sheet->for_each_owning_style_scope([](StyleScope& style_scope) { style_scope.build_rule_cache_if_needed(); });
         }
     }
 }

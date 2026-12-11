@@ -182,6 +182,7 @@ if (NOT WIN32)
         TestBeforeUnload.cpp
         TestBrowserHistoryTraversal.cpp
         TestChildFrameReports.cpp
+        TestCompositorRelaunchFailure.cpp
         TestCompositorStartup.cpp
         TestCrashOverlay.cpp
         TestCrashReportSubmission.cpp
@@ -254,6 +255,16 @@ if (LINUX AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
     add_dependencies(TestLibWebView CrashReportLateLibrary)
     set_property(SOURCE TestCrashReport.cpp APPEND PROPERTY COMPILE_DEFINITIONS TEST_CRASH_REPORT_LATE_LIBRARY="$<TARGET_FILE:CrashReportLateLibrary>")
     target_link_libraries(TestLibWebView PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if (TARGET wasm_callback_test)
+    ladybird_test(TestCrashReportGeneratedCode.cpp LibWebView LIBS LibGC LibJS LibWebView wasm_callback_test)
+    # The reports name this executable's frames from its dynamic symbol table.
+    set_target_properties(TestCrashReportGeneratedCode PROPERTIES ENABLE_EXPORTS ON)
+    set_tests_properties(TestCrashReportGeneratedCode PROPERTIES TIMEOUT 120)
+    if (cpptrace_FOUND AND LADYBIRD_ENABLE_CPPTRACE)
+        target_compile_definitions(TestCrashReportGeneratedCode PRIVATE TEST_HAS_CPPTRACE=1)
+    endif()
 endif()
 
 if (APPLE OR LINUX)

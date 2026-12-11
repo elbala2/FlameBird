@@ -51,6 +51,7 @@
 #include <LibRequests/Request.h>
 #include <LibRequests/RequestTimingInfo.h>
 #include <LibTextCodec/Encoder.h>
+#include <LibURL/ExtensionScheme.h>
 #include <LibWebCommon/Fetch/Infrastructure/DataURL.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/Statuses.h>
 #include <LibWebCommon/Fetch/Infrastructure/URL.h>
@@ -422,6 +423,14 @@ static NonnullRefPtr<PendingResponse> get_response(Infrastructure::FetchParams c
         request->set_response_tainting(Infrastructure::Request::ResponseTainting::Opaque);
 
         // 3. Return the result of running scheme fetch given fetchParams.
+        return scheme_fetch(fetch_params);
+    }
+
+    // INTEROP: The Hub process serves the process only those files of a WebExtension that it may load, which for a
+    //          process of web pages are those that the extension exposes to web pages. Those files are for web pages to
+    //          read, so a CORS request for one is answered as if its response allowed any origin.
+    if (request->mode() == Infrastructure::Request::Mode::CORS && request->current_url().scheme() == URL::extension_scheme()) {
+        request->set_response_tainting(Infrastructure::Request::ResponseTainting::CORS);
         return scheme_fetch(fetch_params);
     }
 
@@ -1145,6 +1154,11 @@ NonnullRefPtr<PendingResponse> scheme_fetch(Infrastructure::FetchParams const& f
         if (request->current_url().scheme() == "file"sv && !request->destination().has_value())
             return error;
 
+        return nonstandard_resource_loader_file_or_http_network_fetch(fetch_params);
+    }
+    // AD-HOC: The Hub process serves the files of WebExtensions, and decides which of them the requesting process may
+    //         load. It fails a request for one it may not load as it fails one for a file that does not exist.
+    else if (request->current_url().scheme() == URL::extension_scheme()) {
         return nonstandard_resource_loader_file_or_http_network_fetch(fetch_params);
     }
     // -> HTTP(S) scheme
@@ -3056,8 +3070,8 @@ void append_user_agent_client_hints_for_request(Infrastructure::Request& request
     Vector<ByteString> brand_list;
     brand_list.append(greased_brand_version(*seed));
     brand_list.append(ByteString::formatted("\"Chromium\";v=\"{}\"", *chrome_version));
-    if (auto version = product_major_version(*user_agent, BROWSER_NAME "/"sv); version.has_value())
-        brand_list.append(ByteString::formatted("\"{}\";v=\"{}\"", BROWSER_NAME, *version));
+    if (auto version = product_major_version(*user_agent, ENGINE_NAME "/"sv); version.has_value())
+        brand_list.append(ByteString::formatted("\"{}\";v=\"{}\"", ENGINE_NAME, *version));
 
     StringBuilder brands;
     bool first = true;
