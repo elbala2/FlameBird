@@ -1021,6 +1021,29 @@ void TabWidget::apply_split_layout()
         return;
     }
 
+    // Every part of the split on show loads, as a restored tab waits to be selected otherwise. Once loaded, the parts are
+    // laid out again so that their pages get their corners and notches.
+    // NB: A page made now keeps a placeholder size until its layout runs and its viewport is pushed, so both are done
+    //     once it is in its place.
+    Vector<QPointer<Tab>> loaded_now;
+    for (auto const& pane : panes) {
+        if (pane.tab && !pane.tab->is_loaded()) {
+            pane.tab->ensure_loaded();
+            loaded_now.append(pane.tab);
+        }
+    }
+    if (!loaded_now.is_empty()) {
+        QTimer::singleShot(0, this, [this, loaded_now = AK::move(loaded_now)] {
+            apply_split_layout();
+            for (auto const& page : loaded_now) {
+                if (!page || !page->is_loaded())
+                    continue;
+                size_hidden_page_like(*page, *page);
+                page->view().push_viewport_size();
+            }
+        });
+    }
+
     for (auto const& pane : panes) {
         pane.tab->setGeometry(pane.rect);
         pane.tab->show();
