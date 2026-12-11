@@ -11,6 +11,7 @@
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BookmarksPage.h>
+#include <UI/Qt/FlameBird/SpaceStore.h>
 #include <UI/Qt/StringUtils.h>
 
 #include <QFileDialog>
@@ -67,8 +68,15 @@ void BookmarksPage::move_item(JsonValue const& data)
     if (!id.has_value() || !index.has_value())
         return;
 
-    auto target_folder_id = object.get_string("targetFolderId"sv);
-    Application::bookmark_store().move_item(*id, target_folder_id, *index);
+    // FlameBird: an item dropped on the top level belongs to the current space, not to the invisible root. The spaces'
+    // own folders are the exception, as they are the top level.
+    Optional<String> target_folder;
+    if (auto target_folder_id = object.get_string("targetFolderId"sv); target_folder_id.has_value())
+        target_folder = *target_folder_id;
+    else if (!Application::space_store().space_folder_ids().contains_slow(*id))
+        target_folder = Application::the().current_space_bookmark_folder_id();
+
+    Application::bookmark_store().move_item(*id, target_folder.has_value() ? Optional<String const&> { *target_folder } : Optional<String const&> {}, *index);
 }
 
 void BookmarksPage::new_folder(JsonValue const& data)
@@ -90,7 +98,9 @@ void BookmarksPage::import_bookmarks(JsonValue const& data)
     if (!data.is_array())
         return;
 
-    Application::bookmark_store().import_items(data.as_array());
+    // FlameBird: imported bookmarks join the current space, not another's.
+    auto target_folder_id = Application::the().current_space_bookmark_folder_id();
+    Application::bookmark_store().import_items(data.as_array(), target_folder_id.has_value() ? Optional<String const&> { *target_folder_id } : Optional<String const&> {});
 }
 
 void BookmarksPage::export_bookmarks(JsonValue const& data)

@@ -5,9 +5,9 @@
  */
 
 #include <AK/Array.h>
-#include <UI/Qt/SpaceEditor.h>
-#include <UI/Qt/SpaceIcons.h>
-#include <UI/Qt/SpaceTheme.h>
+#include <UI/Qt/FlameBird/SpaceEditor.h>
+#include <UI/Qt/FlameBird/SpaceIcons.h>
+#include <UI/Qt/FlameBird/SpaceTheme.h>
 #include <UI/Qt/Theme.h>
 
 #include <QHBoxLayout>

@@ -20,13 +20,6 @@ add_library(ladybird_impl STATIC
     BackgroundTabLoader.cpp
     BookmarkDialog.cpp
     BookmarkStore.cpp
-    EssentialsStore.cpp
-    SpaceStore.cpp
-    CommandBar.cpp
-    SpaceColorPicker.cpp
-    SpaceEditor.cpp
-    SpaceIcons.cpp
-    CustomizeSidebar.cpp
     BookmarkPopover.cpp
     Bookmarks.cpp
     BookmarksBar.cpp
@@ -52,7 +45,6 @@ add_library(ladybird_impl STATIC
     JavaScriptDialog.cpp
     LadybirdButton.cpp
     LocationEdit.cpp
-    MediaCard.cpp
     Menu.cpp
     NativeTextEditingLineEdit.cpp
     NativeWindowContainer.cpp
@@ -92,6 +84,8 @@ add_library(ladybird_impl STATIC
     WindowScreenObserver.cpp
     WindowToolbar.cpp
 )
+# FlameBird: its own sources, in UI/Qt/FlameBird.
+include(FlameBird/Sources.cmake)
 if (NOT APPLE AND NOT WIN32 AND NOT ANDROID)
     target_sources(ladybird_impl PRIVATE
         AccessibilityInterface.cpp

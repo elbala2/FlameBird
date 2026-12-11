@@ -55,6 +55,39 @@ class WindowToolbar final
     , public WebView::SettingsObserver {
     Q_OBJECT
 
+    // FlameBird: the buttons of the sidebar's top row and foot, and the space selectors (see UI/Qt/FlameBird).
+public:
+    // The address field's floating panel, which a space change pictures with the rest of the chrome. While
+    // held, the panel stays hidden, so that the picture of it slides in its place.
+    QWidget* field_panel() const;
+    void set_field_panel_held(bool);
+    // The buttons at the foot of the sidebar, by id (see SidebarButtons.h), in order.
+    void set_sidebar_buttons(Vector<String> ids);
+    Vector<String> const& sidebar_button_ids() const { return m_sidebar_button_ids; }
+    // The widgets that the tab widget keeps for the menu and the window buttons, when the foot of the sidebar holds
+    // them. Null leaves the id out.
+    Function<QWidget*(StringView id)> sidebar_footer_widget_for_id;
+    // Lays the foot of the sidebar out again, for when a widget that it may hold was placed elsewhere.
+    void place_sidebar_buttons();
+    void set_downloads_in_sidebar_top(bool);
+    QToolButton& downloads_button();
+    // A button of the sidebar's (see SidebarButtons.h) for the sidebar's top row, which does what its id says.
+    QToolButton* create_sidebar_button(StringView id, QWidget& parent);
+    // The space selectors show the current space's icon and name.
+    void update_space_selectors();
+
+private:
+    bool m_field_panel_held { false };
+    Vector<String> m_sidebar_button_ids;
+    bool m_downloads_in_sidebar_top { false };
+    Vector<QToolButton*> m_sidebar_extra_buttons;
+    Vector<QPointer<QToolButton>> m_sidebar_buttons_for_icons;
+    Vector<QPointer<QToolButton>> m_space_selectors;
+    Vector<QPointer<QWidget>> m_sidebar_footer_borrowed_widgets;
+    bool sidebar_shows_downloads() const;
+
+    // End of FlameBird.
+
 public:
     AK_ALLOC_WITH_KMALLOC;
 
@@ -100,24 +133,6 @@ public:
     // While the sidebar opens or closes, the field's panel shows only within this part of the window, as the page and the
     // sidebar slide under it.
     void set_field_clip(Optional<QRect>);
-    // FlameBird: the address field's floating panel, which a space change pictures with the rest of the chrome. While
-    // held, the panel stays hidden, so that the picture of it slides in its place.
-    QWidget* field_panel() const;
-    void set_field_panel_held(bool);
-    // FlameBird: the buttons at the foot of the sidebar, by id (see SidebarButtons.h), in order.
-    void set_sidebar_buttons(Vector<String> ids);
-    Vector<String> const& sidebar_button_ids() const { return m_sidebar_button_ids; }
-    // The widgets that the tab widget keeps for the menu and the window buttons, when the foot of the sidebar holds
-    // them. Null leaves the id out.
-    Function<QWidget*(StringView id)> sidebar_footer_widget_for_id;
-    // Lays the foot of the sidebar out again, for when a widget that it may hold was placed elsewhere.
-    void place_sidebar_buttons();
-    void set_downloads_in_sidebar_top(bool);
-    QToolButton& downloads_button();
-    // A button of the sidebar's (see SidebarButtons.h) for the sidebar's top row, which does what its id says.
-    QToolButton* create_sidebar_button(StringView id, QWidget& parent);
-    // FlameBird: the space selectors show the current space's icon and name.
-    void update_space_selectors();
 
     void show_downloads_popover();
     void update_downloads_button();
@@ -177,14 +192,6 @@ private:
     QWidget* m_sidebar_footer { nullptr };
     // The field's container floats in this panel over the field's slot, and grows while it lists suggestions.
     QPointer<FieldPanel> m_field_panel;
-    bool m_field_panel_held { false };
-    Vector<String> m_sidebar_button_ids;
-    bool m_downloads_in_sidebar_top { false };
-    Vector<QToolButton*> m_sidebar_extra_buttons;
-    Vector<QPointer<QToolButton>> m_sidebar_buttons_for_icons;
-    Vector<QPointer<QToolButton>> m_space_selectors;
-    Vector<QPointer<QWidget>> m_sidebar_footer_borrowed_widgets;
-    bool sidebar_shows_downloads() const;
     QWidget* m_field_slot { nullptr };
     QWidget* m_suggestions_area { nullptr };
     bool m_window_controls_visible { false };

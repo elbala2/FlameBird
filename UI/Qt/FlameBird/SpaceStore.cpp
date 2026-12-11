@@ -10,7 +10,7 @@
 #include <LibFileSystem/FileSystem.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Utilities.h>
-#include <UI/Qt/SpaceStore.h>
+#include <UI/Qt/FlameBird/SpaceStore.h>
 
 namespace Ladybird {
 
@@ -189,6 +189,15 @@ void SpaceStore::set_saved_tabs(StringView id, Vector<SavedSpaceTab> tabs)
     if (!index.has_value())
         return;
     m_spaces[*index].tabs = move(tabs);
+    persist();
+}
+
+void SpaceStore::set_folder_id(StringView id, String folder_id)
+{
+    auto index = index_of(id);
+    if (!index.has_value())
+        return;
+    m_spaces[*index].folder_id = move(folder_id);
     persist();
 }
 

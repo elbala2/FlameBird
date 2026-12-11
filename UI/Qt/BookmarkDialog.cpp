@@ -87,28 +87,35 @@ private:
     QIcon m_arrow;
 };
 
-static void add_bookmark_folder_options(QComboBox& folder_combo, QIcon const& folder_icon, ReadonlySpan<BookmarkItem> items, QString const& prefix, Optional<String const&> excluded_folder_id)
+static void add_bookmark_folder_options(QComboBox& folder_combo, QIcon const& folder_icon, ReadonlySpan<BookmarkItem> items, QString const& prefix, Optional<String const&> excluded_folder_id, Optional<String const&> bookmarks_bar_folder_id)
 {
     for (auto const& item : items) {
         // A folder cannot be moved into itself or any of its descendants.
         if (!item.is_folder() || item.id == excluded_folder_id)
             continue;
 
+        // The space's own folder is what "Bookmarks bar" stands for, so it is not listed again; its folders are
+        // instead shown as the bar's own.
+        if (bookmarks_bar_folder_id.has_value() && item.id == *bookmarks_bar_folder_id) {
+            add_bookmark_folder_options(folder_combo, folder_icon, item.folder().children, prefix, excluded_folder_id, bookmarks_bar_folder_id);
+            continue;
+        }
+
         auto title = qstring_from_ak_string(item.folder().title.value_or("(no title)"_string));
         auto path = prefix.isEmpty() ? title : QString("%1 / %2").arg(prefix, title);
         folder_combo.addItem(folder_icon, path, qstring_from_ak_string(item.id));
 
-        add_bookmark_folder_options(folder_combo, folder_icon, item.folder().children, path, excluded_folder_id);
+        add_bookmark_folder_options(folder_combo, folder_icon, item.folder().children, path, excluded_folder_id, bookmarks_bar_folder_id);
     }
 }
 
-QComboBox* create_bookmark_folder_picker(QWidget* parent, ReadonlySpan<BookmarkItem> folders, Optional<String const&> selected_folder_id, Optional<String const&> excluded_folder_id)
+QComboBox* create_bookmark_folder_picker(QWidget* parent, ReadonlySpan<BookmarkItem> folders, Optional<String const&> selected_folder_id, Optional<String const&> excluded_folder_id, Optional<String const&> bookmarks_bar_folder_id)
 {
     auto* folder_combo = new BookmarkFolderPicker(parent);
     auto folder_icon = create_chrome_icon(ChromeIcon::Folder, folder_combo->palette());
     folder_combo->setIconSize({ 14, 14 });
-    folder_combo->addItem(folder_icon, "Bookmarks bar", QString {});
-    add_bookmark_folder_options(*folder_combo, folder_icon, folders, {}, excluded_folder_id);
+    folder_combo->addItem(folder_icon, "Bookmarks bar", bookmarks_bar_folder_id.has_value() ? qstring_from_ak_string(*bookmarks_bar_folder_id) : QString {});
+    add_bookmark_folder_options(*folder_combo, folder_icon, folders, {}, excluded_folder_id, bookmarks_bar_folder_id);
     if (folder_combo->count() > 1) {
         folder_combo->insertSeparator(1);
         folder_combo->setItemData(1, true, BOOKMARK_FOLDER_SEPARATOR_ROLE);
@@ -122,7 +129,7 @@ QComboBox* create_bookmark_folder_picker(QWidget* parent, ReadonlySpan<BookmarkI
     return folder_combo;
 }
 
-BookmarkDialog::BookmarkDialog(QWidget* parent, Type type, Optional<URL::URL const&> current_url, Optional<String const&> current_title, Optional<String const&> selected_folder_id, ReadonlySpan<BookmarkItem> folders, Optional<String const&> excluded_folder_id)
+BookmarkDialog::BookmarkDialog(QWidget* parent, Type type, Optional<URL::URL const&> current_url, Optional<String const&> current_title, Optional<String const&> selected_folder_id, ReadonlySpan<BookmarkItem> folders, Optional<String const&> excluded_folder_id, Optional<String const&> bookmarks_bar_folder_id)
     : QDialog(parent)
 {
     setAttribute(Qt::WA_DeleteOnClose);
@@ -169,7 +176,7 @@ BookmarkDialog::BookmarkDialog(QWidget* parent, Type type, Optional<URL::URL con
         m_title_edit->setText(qstring_from_ak_string(*current_title));
     layout->addRow("Title:", m_title_edit);
 
-    m_folder_combo = create_bookmark_folder_picker(this, folders, selected_folder_id, excluded_folder_id);
+    m_folder_combo = create_bookmark_folder_picker(this, folders, selected_folder_id, excluded_folder_id, bookmarks_bar_folder_id);
     m_folder_combo->setMinimumWidth(320);
     m_folder_combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 

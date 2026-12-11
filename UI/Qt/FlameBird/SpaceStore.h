@@ -29,7 +29,7 @@ struct Space {
     String name;
     // An emoji or letter, drawn on the space's button.
     String icon;
-    // The bookmark folder the sidebar shows as the space's own. The first space shows the top of the bookmarks.
+    // The bookmark folder the sidebar shows as the space's own. Every space, the first included, has one.
     Optional<String> folder_id;
     // The bookmark folder that holds the space's essentials, one bookmark each.
     Optional<String> essentials_folder_id;
@@ -44,6 +44,8 @@ public:
     AK_ALLOC_WITH_KMALLOC;
 
     static SpaceStore create(ByteString path);
+    // FlameBird keeps its other files of the profile beside this one.
+    ByteString const& path() const { return m_path; }
 
     Vector<Space> const& spaces() const { return m_spaces; }
     Optional<Space const&> find(StringView id) const;
@@ -56,10 +58,11 @@ public:
     void rename_space(StringView id, String name, String icon);
     void remove_space(StringView id);
     void set_saved_tabs(StringView id, Vector<SavedSpaceTab>);
+    void set_folder_id(StringView id, String folder_id);
     void set_essentials_folder_id(StringView id, String folder_id);
     void set_colors(StringView id, Vector<String> colors);
 
-    // The ids of the bookmark folders that belong to spaces, which the first space's sidebar leaves out.
+    // The ids of the bookmark folders that belong to spaces, which no space's sidebar shows.
     Vector<String> space_folder_ids() const;
 
 private:

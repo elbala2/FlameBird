@@ -125,7 +125,7 @@ struct TabSettings {
     bool show_sidebar_new_tab_button { true };
     // FlameBird: the buttons in the sidebar's top row and at its foot, in order, as ids separated by commas (see
     // SidebarButtons.h). A "spacer" takes the room left in its row.
-    String sidebar_top_buttons { "menu,spacer,navigation"_string };
+    String sidebar_top_buttons { "menu,spacer,navigation,window-controls"_string };
     String sidebar_buttons { "spacer,downloads"_string };
     // FlameBird: how the essentials' grid is laid out. At most this many to a row; the tiles of a row stretch to fill
     // it, or keep the width of a full row's tiles and sit at the start or in the middle of it; and their height.
@@ -256,7 +256,7 @@ struct WEBVIEW_API SettingsData {
     WindowSettings m_window_settings;
 
     URL::URL m_new_tab_page_url;
-    bool m_restore_previous_session { false };
+    bool m_restore_previous_session { true };
     Vector<String> m_languages;
     bool m_translation_prefers_higher_quality { false };
 

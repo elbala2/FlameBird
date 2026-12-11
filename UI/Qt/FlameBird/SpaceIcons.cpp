@@ -7,8 +7,8 @@
 #include <AK/Array.h>
 #include <AK/QuickSort.h>
 #include <LibCore/Resource.h>
-#include <UI/Qt/SpaceIcons.h>
-#include <UI/Qt/SpaceStore.h>
+#include <UI/Qt/FlameBird/SpaceIcons.h>
+#include <UI/Qt/FlameBird/SpaceStore.h>
 #include <UI/Qt/StringUtils.h>
 
 #include <QBuffer>

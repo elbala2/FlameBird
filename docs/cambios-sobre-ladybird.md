@@ -10,16 +10,18 @@ lista, para saber dónde mirar al actualizar. Para regenerarla:
 
 ## Interfaz (`UI/`)
 
-Es donde está casi todo, y los mayores riesgos de conflicto están en `TabBar.cpp` y `BrowserWindow.cpp`, que acumulan
-miles de líneas de FlameBird dentro de ficheros de Ladybird. Ver [La interfaz de FlameBird](interfaz-flamebird.md).
-También cambian `UI/cmake/InstallRules.cmake` y `ResourceFiles.cmake` (instalación y marca) y los iconos de
-`UI/Icons/`.
+Es donde está casi todo. El código de FlameBird está en `UI/Qt/FlameBird/`; dentro de los ficheros de Ladybird solo
+quedan un bloque de miembros por clase en las cabeceras, llamadas cortas marcadas con `// FlameBird` y cambios pequeños
+que no se pueden separar (sobre todo en `TabBar.cpp`). Ver [La interfaz de FlameBird](interfaz-flamebird.md), que
+explica cómo está separado. También cambian `UI/cmake/InstallRules.cmake` y `ResourceFiles.cmake` (instalación y
+marca) y los iconos de `UI/Icons/`.
 
 ## Fuera de la interfaz
 
 Aunque la idea es no tocar el motor, hay cambios pequeños en estas capas:
 
-- **LibWebView**: `Settings.*` (ajustes de FlameBird), `ViewImplementation.*` y `WebContentClient.*` (volumen de la
+- **LibWebView**: `Settings.*` (campos de los ajustes de FlameBird; su lectura y escritura están en
+  `LibWebView/FlameBird/TabSettings.cpp`), `ViewImplementation.*` y `WebContentClient.*` (volumen de la
   página, avisos para el centro multimedia), `Autocomplete.h`, `NotificationFreedesktopArguments.cpp` (identificador).
 - **LibWeb**: `MediaSession/ActiveMediaSessionTracker.cpp` (la tarjeta multimedia puede pedir imagen en imagen del vídeo
   que suena) y `Painting/ChromeMetrics.h` (barras de desplazamiento más finas y superpuestas).

@@ -34,7 +34,7 @@ struct SidebarButtonKind {
 inline constexpr StringView SIDEBAR_SPACER_ID = "spacer"sv;
 inline constexpr StringView SIDEBAR_MENU_ID = "menu"sv;
 inline constexpr StringView SIDEBAR_NAVIGATION_ID = "navigation"sv;
-// The window's minimize, maximize and close buttons. While they are in neither row, they stay at the window's edge.
+// The window's minimize, maximize and close buttons. While they are in neither row, they are hidden.
 inline constexpr StringView SIDEBAR_WINDOW_CONTROLS_ID = "window-controls"sv;
 // The current space's icon and name, with a menu of the spaces.
 inline constexpr StringView SIDEBAR_SPACE_SELECTOR_ID = "space-selector"sv;

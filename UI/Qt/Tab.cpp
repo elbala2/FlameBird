@@ -25,9 +25,6 @@
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
-#include <UI/Qt/CommandBar.h>
-#include <UI/Qt/BookmarkStore.h>
-#include <UI/Qt/EssentialsStore.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/JavaScriptDialog.h>
@@ -75,6 +72,11 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+// FlameBird
+#include <UI/Qt/BookmarkStore.h>
+#include <UI/Qt/FlameBird/CommandBar.h>
+#include <UI/Qt/FlameBird/EssentialsStore.h>
 
 namespace Ladybird {
 
@@ -1250,53 +1252,6 @@ void Tab::set_window(BrowserWindow& window)
     m_view->set_window_size({ window.width(), window.height() });
 }
 
-Optional<URL::URL> Tab::pinned_url() const
-{
-    if (!m_is_pinned)
-        return {};
-    if (m_essential_id.has_value()) {
-        if (auto item = Application::bookmark_store().find_item_by_id(*m_essential_id); item.has_value() && item->is_bookmark())
-            return item->bookmark().url;
-    }
-    if (auto tab_id = session_tab_id(); tab_id.has_value()) {
-        if (auto url = Application::essentials_store().pinned_url(*tab_id); url.has_value())
-            return url;
-    }
-    return m_pinned_url;
-}
-
-void Tab::set_pinned_url(Optional<URL::URL> const& url)
-{
-    m_pinned_url = url;
-    // The essential's bookmark follows the page it is pinned with.
-    if (m_essential_id.has_value() && url.has_value()) {
-        auto& store = Application::bookmark_store();
-        if (auto item = store.find_item_by_id(*m_essential_id); item.has_value() && item->is_bookmark() && !item->bookmark().url.equals(*url))
-            store.edit_bookmark(*m_essential_id, *url, item->bookmark().title, {});
-    }
-    auto tab_id = session_tab_id();
-    if (!tab_id.has_value())
-        return;
-    if (url.has_value())
-        Application::essentials_store().set_pinned_url(*tab_id, *url);
-    else
-        Application::essentials_store().forget(*tab_id);
-}
-
-bool Tab::is_away_from_pinned_url() const
-{
-    auto pinned = pinned_url();
-    return pinned.has_value() && !pinned->equals(url(), URL::ExcludeFragment::Yes);
-}
-
-void Tab::go_back_to_pinned_url()
-{
-    auto pinned = pinned_url();
-    if (!pinned.has_value() || !is_loaded())
-        return;
-    navigate(*pinned);
-}
-
 void Tab::set_pinned(bool pinned)
 {
     m_is_pinned = pinned;
@@ -1746,13 +1701,15 @@ void Tab::show_bookmark_popover()
         Optional<String> title;
         if (auto page_title = view().title().to_utf8(); !page_title.is_empty())
             title = AK::move(page_title);
+        // FlameBird: a bookmark goes into the current space's folder, so that each space keeps its own.
+        auto target_folder_id = Application::the().current_space_bookmark_folder_id();
         m_location_edit->animate_trailing_action_change(LocationEdit::TrailingActionMotion::Pop, [&] {
             Application::bookmarks().add_bookmark({
                 .url = view().url(),
                 .title = AK::move(title),
                 .favicon_hash = view().favicon_hash(),
                 .favicon_is_site_fallback = view().favicon_is_root(),
-            });
+            }, target_folder_id.has_value() ? Optional<String const&> { *target_folder_id } : Optional<String const&> {});
         });
         bookmark = store.find_bookmark_by_url(view().url());
         just_added = BookmarkPopover::JustAdded::Yes;

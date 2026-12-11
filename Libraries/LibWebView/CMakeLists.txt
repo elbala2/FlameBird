@@ -133,6 +133,8 @@ set(SOURCES
     WebWorkerClient.cpp
     WorkerAgentManager.cpp
 )
+# FlameBird: its own settings.
+list(APPEND SOURCES FlameBird/TabSettings.cpp)
 
 if (APPLE)
     list(APPEND SOURCES

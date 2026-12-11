@@ -145,7 +145,9 @@ void BookmarkPopover::set_bookmark(String id, JustAdded just_added)
     auto folder_id = place.has_value() ? place->folder_id : Optional<String> {};
     if (m_folder_picker)
         m_folder_picker->deleteLater();
-    m_folder_picker = create_bookmark_folder_picker(m_folder_row, store.root_items(), folder_id);
+    // FlameBird: "Bookmarks bar" in the picker is the current space's folder.
+    auto space_folder_id = Application::the().current_space_bookmark_folder_id();
+    m_folder_picker = create_bookmark_folder_picker(m_folder_row, store.root_items(), folder_id, {}, space_folder_id.has_value() ? Optional<String const&> { *space_folder_id } : Optional<String const&> {});
     m_folder_picker->setObjectName("LadybirdBookmarkPopoverFolder");
     // NB: Long folder paths are cut short rather than widening the popover.
     m_folder_picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);

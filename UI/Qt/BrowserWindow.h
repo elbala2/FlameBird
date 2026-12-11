@@ -130,6 +130,100 @@ class BrowserWindow
     , public WebView::SettingsObserver {
     Q_OBJECT
 
+    // FlameBird: spaces, essentials, the sidebar's folders and menu, and the popup bar (see UI/Qt/FlameBird).
+public:
+    auto is_popup_window() const { return m_is_popup_window; }
+    // The sidebar's media center follows what plays and which tabs make sound.
+    void update_media_center();
+    // Tabs filed in the sidebar's bookmark folders. Each is the open page of a bookmark in its folder, and
+    // is parked out of the tab strip, still alive, while another tab is selected.
+    void file_tab_in_folder(Tab&, String const& folder_id);
+    // A tab pinned to the space is a bookmark at the top level of the space's folders, whose open page it
+    // stays, above the folders. Unpinning it turns it back into a plain tab.
+    void pin_tab_to_space(Tab&);
+    // Closes an essential's page, which stays closed, back on the essential's own page, until it is selected.
+    void close_essential(Tab&);
+    void unpin_folder_entry(String const& bookmark_id);
+    bool can_pin_tab_to_space(Tab const&) const;
+    void open_folder_entry(String const& bookmark_id);
+    // Closes the open tab of a folder's bookmark, which stays in its folder.
+    void close_folder_entry(String const& bookmark_id);
+    Tab* folder_entry_tab(StringView bookmark_id) const;
+    // Forgets the entries whose bookmark is gone. Their tabs come back to the tab strip.
+    void prune_folder_entries();
+
+    // Spaces. The window shows the tabs and essentials of one space; the others' wait out of sight.
+    String current_space_id() const;
+    void switch_to_space(String const& space_id);
+    void switch_to_adjacent_space(int direction);
+    void create_space();
+    void rename_space(String const& space_id);
+    // The space's name, icon and theme colors, in one dialog.
+    void edit_space(String const& space_id);
+    // The spaces to switch to, then what can be done with the current one.
+    void fill_space_menu(QMenu&);
+    void set_space_icon(String const& space_id, String icon);
+    void choose_space_icon(String const& space_id);
+    void set_space_colors(String const& space_id, Vector<String> colors);
+    void choose_space_colors(String const& space_id);
+    void delete_space(String const& space_id);
+    // Brings the space switcher and the sidebar's bookmarks up to date with the spaces.
+    void spaces_changed();
+    // The sidebar's own menu: new tab, folder and space, the spaces, and the window's menu.
+    void show_sidebar_context_menu(QPoint global_position);
+    // Opens the address box in the middle of the page, in place of the address field. False where it isn't
+    // used, as in a popup window.
+    bool show_command_bar(Tab&, bool opens_new_tab = false);
+    // The panel to choose the tabs' layout and what the sidebar shows.
+    void show_customize_sidebar();
+    // What a button at the foot of the sidebar does, by its id (see SidebarButtons.h).
+    void trigger_sidebar_button(StringView id);
+    // The essentials are the bookmarks of the current space's essentials folder. Each has a pinned tab, and
+    // each pinned tab has a bookmark there; whichever side changes, the other follows.
+    void sync_essentials();
+    // New tabs that were never used, such as one restored from the last session, go; a space left without other tabs
+    // shows its welcome page instead.
+    void settle_untouched_new_tabs(Vector<QPointer<Tab>> const&);
+
+private:
+    // Takes a tab out of the strip without closing it, or puts a parked one back.
+    bool park_tab(Tab&);
+    Tab& create_space_placeholder_tab();
+    void close_space_placeholder_tab(Tab&);
+    void space_placeholder_url_changed(Tab&);
+    void restore_parked_tab(Tab&, bool select = true);
+    // While set, a tab that comes back to the strip is not selected, so that it doesn't load.
+    bool m_restoring_unselected_tab { false };
+    void park_folder_tab(Tab&);
+    void file_tab_in_folder_at(Tab&, Optional<String> const& folder_id, size_t index);
+    void unpark_folder_tab(Tab&);
+    void folder_entries_changed();
+    // The open tabs of the sidebar folders' bookmarks, by bookmark id, and the hidden place they wait in while parked.
+    HashMap<String, QPointer<Tab>> m_folder_tabs;
+    QWidget* m_parked_folder_tabs { nullptr };
+    // The space the window shows, and the live tabs of the other spaces, by space id.
+    String m_current_space_id;
+    class CustomizeSidebar* m_customize_sidebar { nullptr };
+    class CommandBar* m_command_bar { nullptr };
+    Optional<String> essentials_folder_id();
+    bool m_is_syncing_essentials { false };
+    // The essentials are only matched to the pinned tabs once the window's restored tabs are in.
+    bool m_essentials_are_ready { false };
+    HashMap<String, Vector<QPointer<Tab>>> m_space_parked_tabs;
+    void initialize_popup_bar(QVBoxLayout& main_layout);
+    void update_popup_bar();
+    void open_popup_as_tab();
+    QWidget* m_popup_bar { nullptr };
+    QLabel* m_popup_title { nullptr };
+    QLabel* m_popup_domain { nullptr };
+    QPushButton* m_popup_copy_button { nullptr };
+    QPushButton* m_popup_open_tab_button { nullptr };
+    void did_pin_essential(Tab&);
+    void will_unpin_essential(Tab&);
+    void update_popup_bar_style();
+
+    // End of FlameBird.
+
 public:
     AK_ALLOC_WITH_KMALLOC;
 
@@ -175,7 +269,6 @@ public:
     virtual ~BrowserWindow() override;
 
     WebContentView& view() const { return m_current_tab->view(); }
-    IsPopupWindow is_popup_window() const { return m_is_popup_window; }
     WebView::IsPrivate is_private() const { return m_is_private; }
     SessionStore& session() const;
     Optional<WebView::HistoryEntry> history_entry_for_url(URL::URL const&) const;
@@ -210,8 +303,6 @@ public:
     void duplicate_tab(Tab&, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes, Optional<i32> history_step = {});
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
-    // FlameBird: the sidebar's media center follows what plays and which tabs make sound.
-    void update_media_center();
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
     void restore_tabs(Vector<RestoredSessionTab> const&, i64 active_tab_index);
     Tab* current_tab() const { return m_current_tab; }
@@ -273,53 +364,6 @@ public:
     BrowserWindow& detach_tab_to_new_window(int index, QPoint global_position, DetachedWindowFollowsPointer = DetachedWindowFollowsPointer::No);
     void move_tab_to_window(int index, BrowserWindow& target_window, int target_index);
     void adopt_tab(Tab&, int index);
-
-    // FlameBird: tabs filed in the sidebar's bookmark folders. Each is the open page of a bookmark in its folder, and
-    // is parked out of the tab strip, still alive, while another tab is selected.
-    void file_tab_in_folder(Tab&, String const& folder_id);
-    // FlameBird: a tab pinned to the space is a bookmark at the top level of the space's folders, whose open page it
-    // stays, above the folders. Unpinning it turns it back into a plain tab.
-    void pin_tab_to_space(Tab&);
-    // FlameBird: closes an essential's page, which stays closed, back on the essential's own page, until it is selected.
-    void close_essential(Tab&);
-    void unpin_folder_entry(String const& bookmark_id);
-    bool can_pin_tab_to_space(Tab const&) const;
-    void open_folder_entry(String const& bookmark_id);
-    // Closes the open tab of a folder's bookmark, which stays in its folder.
-    void close_folder_entry(String const& bookmark_id);
-    Tab* folder_entry_tab(StringView bookmark_id) const;
-    // Forgets the entries whose bookmark is gone. Their tabs come back to the tab strip.
-    void prune_folder_entries();
-
-    // FlameBird: spaces. The window shows the tabs and essentials of one space; the others' wait out of sight.
-    String current_space_id() const;
-    void switch_to_space(String const& space_id);
-    void switch_to_adjacent_space(int direction);
-    void create_space();
-    void rename_space(String const& space_id);
-    // FlameBird: the space's name, icon and theme colors, in one dialog.
-    void edit_space(String const& space_id);
-    // FlameBird: the spaces to switch to, then what can be done with the current one.
-    void fill_space_menu(QMenu&);
-    void set_space_icon(String const& space_id, String icon);
-    void choose_space_icon(String const& space_id);
-    void set_space_colors(String const& space_id, Vector<String> colors);
-    void choose_space_colors(String const& space_id);
-    void delete_space(String const& space_id);
-    // Brings the space switcher and the sidebar's bookmarks up to date with the spaces.
-    void spaces_changed();
-    // The sidebar's own menu: new tab, folder and space, the spaces, and the window's menu.
-    void show_sidebar_context_menu(QPoint global_position);
-    // FlameBird: opens the address box in the middle of the page, in place of the address field. False where it isn't
-    // used, as in a popup window.
-    bool show_command_bar(Tab&, bool opens_new_tab = false);
-    // FlameBird: the panel to choose the tabs' layout and what the sidebar shows.
-    void show_customize_sidebar();
-    // FlameBird: what a button at the foot of the sidebar does, by its id (see SidebarButtons.h).
-    void trigger_sidebar_button(StringView id);
-    // FlameBird: the essentials are the bookmarks of the current space's essentials folder. Each has a pinned tab, and
-    // each pinned tab has a bookmark there; whichever side changes, the other follows.
-    void sync_essentials();
 
     // A download that failed marks the downloads button until the downloads are looked at.
     void set_failed_download_count(size_t);
@@ -384,13 +428,6 @@ private:
     void begin_window_close_preflight(Function<void(bool approved)> on_complete = {});
 
     void set_current_tab(Tab* tab);
-    // Takes a tab out of the strip without closing it, or puts a parked one back.
-    bool park_tab(Tab&);
-    void restore_parked_tab(Tab&);
-    void park_folder_tab(Tab&);
-    void file_tab_in_folder_at(Tab&, Optional<String> const& folder_id, size_t index);
-    void unpark_folder_tab(Tab&);
-    void folder_entries_changed();
     Qt::Edges resize_edges_for_position(QPoint const&) const;
     Optional<Qt::CursorShape> resize_cursor_for_edges(Qt::Edges) const;
     void update_resize_cursor(QPoint const&);
@@ -444,19 +481,6 @@ private:
     TabWidget* m_tabs_container { nullptr };
     Tab* m_current_tab { nullptr };
 
-    // The open tabs of the sidebar folders' bookmarks, by bookmark id, and the hidden place they wait in while parked.
-    HashMap<String, QPointer<Tab>> m_folder_tabs;
-    QWidget* m_parked_folder_tabs { nullptr };
-    // The space the window shows, and the live tabs of the other spaces, by space id.
-    String m_current_space_id;
-    class CustomizeSidebar* m_customize_sidebar { nullptr };
-    class CommandBar* m_command_bar { nullptr };
-    Optional<String> essentials_folder_id();
-    bool m_is_syncing_essentials { false };
-    // The essentials are only matched to the pinned tabs once the window's restored tabs are in.
-    bool m_essentials_are_ready { false };
-    HashMap<String, Vector<QPointer<Tab>>> m_space_parked_tabs;
-
     struct SidebarLayout {
         bool vertical_tabs_enabled { false };
         bool everything_in_sidebar { false };
@@ -486,16 +510,7 @@ private:
     QAction* m_always_on_top_action { nullptr };
     QActionGroup* m_tab_layout_actions { nullptr };
 
-    void initialize_popup_bar(QVBoxLayout& main_layout);
-    void update_popup_bar();
-    void open_popup_as_tab();
-
     IsPopupWindow m_is_popup_window { IsPopupWindow::No };
-    QWidget* m_popup_bar { nullptr };
-    QLabel* m_popup_title { nullptr };
-    QLabel* m_popup_domain { nullptr };
-    QPushButton* m_popup_copy_button { nullptr };
-    QPushButton* m_popup_open_tab_button { nullptr };
 
     Optional<SessionWindowId> m_session_window_id;
     size_t m_failed_download_count { 0 };

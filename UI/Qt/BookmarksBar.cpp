@@ -55,6 +55,9 @@
 #include <QWindow>
 #include <QtMath>
 
+// FlameBird
+#include <UI/Qt/FlameBird/BookmarksBarInternals.h>
+
 namespace Ladybird {
 
 // Bookmarks are buttons at least 24 px tall with 6 px corners, padded as much after their title as before their
@@ -552,90 +555,6 @@ void BookmarksBar::rebuild()
                 window->prune_folder_entries();
             refresh_folder_entries();
         });
-    }
-}
-
-static void for_each_bookmark_action(QList<QAction*> const& actions, Function<void(QAction&)> const& callback)
-{
-    for (auto* action : actions) {
-        if (auto* menu = action->menu()) {
-            for_each_bookmark_action(menu->actions(), callback);
-            continue;
-        }
-        if (action->property("type").toString() == QStringLiteral("bookmark"))
-            callback(*action);
-    }
-}
-
-void BookmarksBar::set_root_folder(Optional<String> folder_id, Vector<String> space_folder_ids)
-{
-    if (m_root_folder_id == folder_id && m_space_folder_ids == space_folder_ids)
-        return;
-    m_root_folder_id = AK::move(folder_id);
-    m_space_folder_ids = AK::move(space_folder_ids);
-    rebuild();
-}
-
-void BookmarksBar::set_is_sidebar(bool is_sidebar)
-{
-    m_is_sidebar = is_sidebar;
-    refresh_folder_entries();
-}
-
-// In the sidebar, a bookmark opens as its folder's own tab, or goes back to that tab if it is open already. An open one
-// is marked with a dot before its title.
-void BookmarksBar::refresh_folder_entries()
-{
-    if (!m_is_sidebar)
-        return;
-    auto* window = qobject_cast<BrowserWindow*>(this->window());
-    if (!window)
-        return;
-
-    for_each_bookmark_action(actions(), [&](QAction& action) {
-        auto id = action.property("id").toString();
-        if (!action.property("flamebird_title").isValid()) {
-            action.setProperty("flamebird_title", action.text());
-            QObject::disconnect(&action, &QAction::triggered, nullptr, nullptr);
-            QObject::connect(&action, &QAction::triggered, this, [this, id] {
-                if (auto* window = qobject_cast<BrowserWindow*>(this->window()))
-                    window->open_folder_entry(ak_string_from_qstring(id));
-            });
-        }
-        auto title = action.property("flamebird_title").toString();
-        auto id_string = ak_string_from_qstring(id);
-        auto is_open = window->folder_entry_tab(id_string) != nullptr;
-        action.setText(is_open ? QStringLiteral("\u25CF ") + title : title);
-        auto font = action.font();
-        font.setBold(is_open);
-        action.setFont(font);
-    });
-}
-
-QString BookmarksBar::tab_drop_folder_at(QPoint global_position) const
-{
-    if (!isVisible())
-        return {};
-    auto* button = as_if<QToolButton>(childAt(mapFromGlobal(global_position)));
-    if (!button || !button->property(BOOKMARK_ITEM_PROPERTY).toBool() || !button->defaultAction() || !button->defaultAction()->menu())
-        return {};
-    return bookmark_item_id(*button->defaultAction());
-}
-
-void BookmarksBar::set_tab_drop_folder(QString const& folder_id)
-{
-    if (m_tab_drop_folder_id == folder_id)
-        return;
-    m_tab_drop_folder_id = folder_id;
-    for (auto* action : actions()) {
-        auto* button = as_if<QToolButton>(widgetForAction(action));
-        if (!button || !button->property(BOOKMARK_ITEM_PROPERTY).toBool())
-            continue;
-        auto is_target = !folder_id.isEmpty() && action->menu() && bookmark_item_id(*action) == folder_id;
-        if (button->property(BOOKMARK_DROP_TARGET_PROPERTY).toBool() != is_target) {
-            button->setProperty(BOOKMARK_DROP_TARGET_PROPERTY, is_target);
-            button->update();
-        }
     }
 }
 
@@ -1774,5 +1693,15 @@ bool BookmarksBarContainer::eventFilter(QObject* watched, QEvent* event)
 
     return QWidget::eventFilter(watched, event);
 }
+
+}
+
+// FlameBird: what FlameBird's own files share of the bookmarks bar (see FlameBird/BookmarksBarInternals.h).
+namespace Ladybird::FlameBird::BookmarksBarInternals {
+
+char const* const BOOKMARK_ITEM_PROPERTY = Ladybird::BOOKMARK_ITEM_PROPERTY;
+char const* const BOOKMARK_DROP_TARGET_PROPERTY = Ladybird::BOOKMARK_DROP_TARGET_PROPERTY;
+
+QString bookmark_item_id(QAction const& action) { return Ladybird::bookmark_item_id(action); }
 
 }

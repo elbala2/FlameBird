@@ -12,10 +12,8 @@
 
 namespace Ladybird {
 
-class BrowserWindow;
 class RemoteView;
 
 NonnullOwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(RemoteView const& owner_view, u64 view_id, Gfx::IntSize video_size);
-NonnullOwnPtr<WebView::PictureInPictureWindow> create_sidebar_picture_in_picture(BrowserWindow&, RemoteView const& owner_view, u64 view_id, Gfx::IntSize video_size);
 
 }

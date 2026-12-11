@@ -114,10 +114,12 @@ private:
     virtual void mouseMoveEvent(QMouseEvent*) override;
 
     void update_rows();
-    // FlameBird: the engines the box searches with, which can be several at once, and what they suggest.
+    // The engines the box searches with, which can be several at once, and what they suggest.
     Vector<WebView::SearchEngine> selected_engines() const;
     void set_selected_engines(Vector<String> const& names);
     void update_engine_chips();
+    Vector<QToolButton*> engine_chips() const;
+    bool filter_engine_chip_event(QToolButton&, QEvent*);
     void fill_engine_menu();
     void fetch_suggestions();
     void cancel_suggestion_fetches();
@@ -141,6 +143,9 @@ private:
     QHBoxLayout* m_engine_row_layout { nullptr };
     QToolButton* m_engine_menu_button { nullptr };
     QMenu* m_engine_menu { nullptr };
+    QPointer<QToolButton> m_pressed_engine_chip;
+    QPoint m_engine_chip_press_position;
+    bool m_engine_chip_is_dragged { false };
     QTimer* m_suggestion_timer { nullptr };
     Vector<Function<void()>> m_suggestion_cancels;
     QString m_suggestions_query;

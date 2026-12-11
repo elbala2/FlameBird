@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/TemporaryChange.h>
 #include <AK/Array.h>
 #include <AK/Function.h>
 #include <AK/QuickSort.h>
@@ -19,8 +18,6 @@
 #include <UI/Qt/Application.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
-#include <UI/Qt/SpaceStore.h>
-#include <UI/Qt/SpaceTheme.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
 #if defined(USE_DIRECTX)
@@ -28,10 +25,7 @@
 #endif
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/LadybirdButton.h>
-#include <UI/Qt/MediaCard.h>
-#include <UI/Qt/SpaceIcons.h>
 #include <UI/Qt/SessionStore.h>
-#include <UI/Qt/SidebarButtons.h>
 #if defined(AK_OS_MACOS)
 #    include <UI/Qt/MacWindow.h>
 #endif
@@ -50,7 +44,6 @@
 #include <UI/Qt/WindowControlsReveal.h>
 
 #include <QApplication>
-#include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QCursor>
 #include <QDataStream>
@@ -66,14 +59,9 @@
 #include <QGraphicsOpacityEffect>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
-#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
-#include <QHash>
-#include <QImage>
-#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QLineEdit>
 #include <QLayoutItem>
 #include <QLinearGradient>
 #include <QMenu>
@@ -96,83 +84,19 @@
 #include <QWheelEvent>
 #include <QWindow>
 #include <QtMath>
-#include <UI/Qt/HubConnection.h>
+
+// FlameBird
+#include <UI/Qt/FlameBird/MediaCard.h>
+#include <UI/Qt/FlameBird/SidebarButtons.h>
+#include <UI/Qt/FlameBird/SidebarFolders.h>
+#include <UI/Qt/FlameBird/SidebarMetrics.h>
+#include <UI/Qt/FlameBird/SidebarPipFrame.h>
+#include <UI/Qt/FlameBird/SpaceStore.h>
+#include <UI/Qt/FlameBird/SpaceTheme.h>
+#include <UI/Qt/FlameBird/TabBarInternals.h>
+#include <QInputDialog>
 
 namespace Ladybird {
-
-// FlameBird: the frame of the sidebar's Picture-in-Picture view, always as tall as the video is for its width.
-class SidebarPipFrame final : public QWidget {
-public:
-    explicit SidebarPipFrame(QWidget* parent)
-        : QWidget(parent)
-    {
-        auto* layout = new QVBoxLayout(this);
-        layout->setContentsMargins(0, 0, 0, 0);
-        auto policy = sizePolicy();
-        policy.setHeightForWidth(true);
-        setSizePolicy(policy);
-    }
-
-    void set_aspect_ratio(Gfx::IntSize aspect_ratio)
-    {
-        if (aspect_ratio.width() <= 0 || aspect_ratio.height() <= 0)
-            aspect_ratio = { 16, 9 };
-        m_aspect_ratio = aspect_ratio;
-        updateGeometry();
-    }
-
-    virtual bool hasHeightForWidth() const override { return true; }
-    virtual int heightForWidth(int width) const override { return (width * m_aspect_ratio.height()) / m_aspect_ratio.width(); }
-    virtual QSize sizeHint() const override { return { 220, heightForWidth(220) }; }
-
-private:
-    Gfx::IntSize m_aspect_ratio { 16, 9 };
-};
-
-// FlameBird: the window that the sidebar's Picture-in-Picture view goes to when it is taken out of the sidebar. It
-// floats over other windows and keeps the video's shape; closing it brings the video back to the sidebar.
-class SidebarPipPopout final : public QWidget {
-public:
-    SidebarPipPopout(QWidget& owner, Gfx::IntSize aspect_ratio)
-        : QWidget(nullptr, Qt::Window | Qt::WindowStaysOnTopHint)
-        , m_owner(&owner)
-    {
-        setAttribute(Qt::WA_DeleteOnClose, false);
-        setWindowTitle("Picture-in-Picture");
-        auto* layout = new QVBoxLayout(this);
-        layout->setContentsMargins(0, 0, 0, 0);
-        set_aspect_ratio(aspect_ratio);
-        auto width = 420;
-        resize(width, (width * m_aspect_ratio.height()) / m_aspect_ratio.width());
-        // It starts by the owner's window, toward its bottom right.
-        if (auto* window = owner.window()) {
-            auto frame = window->frameGeometry();
-            move(frame.right() - this->width() - 32, frame.bottom() - height() - 48);
-        }
-    }
-
-    Function<void()> on_close;
-
-    void set_aspect_ratio(Gfx::IntSize aspect_ratio)
-    {
-        if (aspect_ratio.width() <= 0 || aspect_ratio.height() <= 0)
-            aspect_ratio = { 16, 9 };
-        m_aspect_ratio = aspect_ratio;
-        if (isVisible())
-            resize(width(), (width() * m_aspect_ratio.height()) / m_aspect_ratio.width());
-    }
-
-private:
-    virtual void closeEvent(QCloseEvent* event) override
-    {
-        event->ignore();
-        if (on_close)
-            on_close();
-    }
-
-    QPointer<QWidget> m_owner;
-    Gfx::IntSize m_aspect_ratio { 16, 9 };
-};
 
 static constexpr auto LADYBIRD_TAB_MIME_TYPE = "application/x-ladybird-tab";
 static constexpr int HORIZONTAL_TAB_STRIP_HEIGHT = 35;
@@ -209,13 +133,7 @@ static constexpr int HORIZONTAL_TAB_MAX_WIDTH = 232;
 // A pinned tab's tile shows only its favicon. In the sidebar, the tiles sit in a grid of this many columns.
 static constexpr int HORIZONTAL_PINNED_TAB_WIDTH = 44;
 // The line between the sidebar's pinned tiles and its other tabs, with the room around it.
-// FlameBird: the room around the line between the sidebar's sections is 8 px on each side, as much as between the
-// address field and the essentials: the field's 4 px within the toolbar, and the 4 px gap below the toolbar.
-static constexpr int SECTION_GAP = 8;
-static constexpr int PINNED_TABS_SEPARATOR_HEIGHT = 2 * SECTION_GAP;
-// FlameBird: the lines between the sidebar's sections stop this far from its edges.
-static constexpr int SECTION_SEPARATOR_INSET = 20;
-static constexpr int ESSENTIALS_FOLDERS_GAP = SECTION_GAP;
+static constexpr int PINNED_TABS_SEPARATOR_HEIGHT = 2 * FlameBird::SECTION_GAP; // FlameBird: 15 in Ladybird.
 // Rows in the sidebar are 30 px, a point apart.
 static constexpr int VERTICAL_TAB_HEIGHT = 31;
 static constexpr qreal VERTICAL_TAB_RADIUS = 6;
@@ -309,18 +227,6 @@ static constexpr qreal HORIZONTAL_TAB_SEPARATOR_WIDTH = 1;
 static constexpr qreal HORIZONTAL_TAB_SEPARATOR_HEIGHT = 16;
 static constexpr int TAB_CONTENT_HORIZONTAL_INSET = 8;
 static constexpr int VERTICAL_TABS_HOVER_COLLAPSE_POLL_INTERVAL_MS = 250;
-// FlameBird: auto-hidden chrome shows once the pointer is this close to its edge of the window, and hides once the
-// pointer has been away from it for a few polls.
-static constexpr int AUTOHIDE_POLL_INTERVAL_MS = 50;
-static constexpr int AUTOHIDE_REVEAL_EDGE_SIZE = 12;
-// The pointer can also reveal the sidebar from just past the window's edge, as when the window doesn't reach the screen's.
-static constexpr int AUTOHIDE_REVEAL_OUTSIDE_SIZE = 8;
-// FlameBird: the auto-hidden sidebar floats over the page as a panel, this far from the window's edges.
-static constexpr int AUTOHIDE_FLOATING_MARGIN = 8;
-static constexpr int AUTOHIDE_SCROLLBAR_ROOM = 12;
-static constexpr qreal AUTOHIDE_FLOATING_RADIUS = 12;
-static constexpr int AUTOHIDE_KEEP_MARGIN = 16;
-static constexpr int AUTOHIDE_IDLE_POLLS_BEFORE_HIDING = 8;
 // A tab's close button is a smaller square than its speaker button, and both draw their icons at the same size. The
 // close button takes clicks from the whole height of its tab, in a slot a little wider than its square.
 static constexpr int TAB_CLOSE_BUTTON_SIZE = 18;
@@ -633,45 +539,6 @@ static QColor horizontal_tab_hover_surface(QPalette const& palette, qreal hover_
 }
 
 // NB: The sidebar is lighter than the tab strip, so tabs on it take the same hover fill as the toolbar's buttons.
-// FlameBird: the most saturated color an icon is mostly drawn in, for the outline of an open essential. Grey icons have
-// none.
-static QRgb prominent_icon_color(QIcon const& icon)
-{
-    static QHash<qint64, QRgb> s_cache;
-    if (auto cached = s_cache.constFind(icon.cacheKey()); cached != s_cache.constEnd())
-        return *cached;
-
-    auto image = icon.pixmap(16, 16).toImage().convertToFormat(QImage::Format_ARGB32);
-    // Colors are counted by hue, weighted by how saturated and opaque they are, and the heaviest hue wins.
-    Array<qreal, 12> weights {};
-    Array<qreal, 12> red {}, green {}, blue {};
-    for (int y = 0; y < image.height(); ++y) {
-        for (int x = 0; x < image.width(); ++x) {
-            auto color = QColor::fromRgba(image.pixel(x, y));
-            if (color.alpha() < 128 || color.hsvSaturationF() < 0.3 || color.valueF() < 0.25)
-                continue;
-            auto bucket = clamp(color.hsvHue() / 30, 0, 11);
-            auto weight = color.hsvSaturationF() * color.alphaF();
-            weights[bucket] += weight;
-            red[bucket] += color.redF() * weight;
-            green[bucket] += color.greenF() * weight;
-            blue[bucket] += color.blueF() * weight;
-        }
-    }
-    size_t best = 0;
-    for (size_t bucket = 1; bucket < weights.size(); ++bucket) {
-        if (weights[bucket] > weights[best])
-            best = bucket;
-    }
-    QRgb result = 0;
-    if (weights[best] > 4) {
-        auto weight = weights[best];
-        result = QColor::fromRgbF(red[best] / weight, green[best] / weight, blue[best] / weight).rgba();
-    }
-    s_cache.insert(icon.cacheKey(), result);
-    return result;
-}
-
 static QColor vertical_tab_hover_surface(QPalette const& palette, qreal hover_progress)
 {
     return tab_hover_surface(Theme::chrome(palette).hover, hover_progress);
@@ -1098,16 +965,6 @@ void TabBar::set_tab_layout(TabLayout tab_layout)
     refresh_tab_layout();
 }
 
-void TabBar::set_essentials_layout(EssentialsLayout layout)
-{
-    layout.max_columns = clamp(layout.max_columns, 1, 6);
-    layout.tile_height = clamp(layout.tile_height, VERTICAL_TAB_HEIGHT, 72);
-    if (m_essentials_layout == layout)
-        return;
-    m_essentials_layout = layout;
-    refresh_tab_layout();
-}
-
 void TabBar::set_pinned_tabs_in_rows(bool in_rows)
 {
     if (m_pinned_tabs_in_rows == in_rows)
@@ -1115,15 +972,6 @@ void TabBar::set_pinned_tabs_in_rows(bool in_rows)
 
     m_pinned_tabs_in_rows = in_rows;
     refresh_tab_layout();
-}
-
-void TabBar::set_shows_sidebar_folders(bool shows)
-{
-    if (m_shows_sidebar_folders == shows)
-        return;
-    m_shows_sidebar_folders = shows;
-    sidebar_folders_changed();
-    update_sidebar_folders_geometry();
 }
 
 void TabBar::set_vertical_tabs_position(WebView::VerticalTabsPosition position)
@@ -1198,7 +1046,7 @@ QSize TabBar::minimumSizeHint() const
 {
     // However many tabs are pinned, one row is enough: Pinned tabs that don't fit in half the bar scroll with the rest.
     if (tab_layout() != TabLayout::Horizontal)
-        return { vertical_tab_width(m_available_width, tab_layout()), count() > 0 ? (2 * VERTICAL_TAB_BAR_END_ROOM) + VERTICAL_TAB_HEIGHT : 0 };
+        return { vertical_tab_width(m_available_width, tab_layout()), count() - hidden_tail_count() > 0 ? (2 * VERTICAL_TAB_BAR_END_ROOM) + VERTICAL_TAB_HEIGHT : 0 };
     return QTabBar::minimumSizeHint();
 }
 
@@ -1362,18 +1210,18 @@ void TabBar::paintEvent(QPaintEvent*)
     auto is_vertical = tab_layout() != TabLayout::Horizontal;
     auto is_collapsed_vertical = tab_layout() == TabLayout::VerticalCollapsed;
     auto dragged_index = dragged_tab_index();
-    // FlameBird: the tab split with the selected one shows as hovered, as it shows beside it.
-    auto split_partner_index = -1;
+    // FlameBird: the tabs split with the selected one show as hovered, as they show beside it.
+    Vector<int> split_companion_indices;
     if (m_tab_widget) {
         if (auto* current = m_tab_widget->tab(currentIndex()); current) {
-            if (auto* partner = m_tab_widget->split_partner(*current))
-                split_partner_index = m_tab_widget->index_of(partner);
+            for (auto* companion : m_tab_widget->split_companions(*current))
+                split_companion_indices.append(m_tab_widget->index_of(companion));
         }
     }
     auto hover_progress_of = [&](int index) {
         if (index == m_tab_painted_unselected)
             return 0.0;
-        if (index == split_partner_index)
+        if (split_companion_indices.contains_slow(index))
             return 1.0;
         return index == m_hover_animation_tab_index ? m_hover_progress : (index == m_hovered_tab_index ? 1.0 : 0.0);
     };
@@ -1439,6 +1287,50 @@ void TabBar::paintEvent(QPaintEvent*)
         paint_hover_shape(m_hover_animation_tab_index);
         if (m_hovered_tab_index != m_hover_animation_tab_index)
             paint_hover_shape(m_hovered_tab_index);
+    }
+
+    // FlameBird: each split shows as a box, laid out as its tabs are, with a clear line between them.
+    if (is_vertical && m_tab_widget) {
+        painter.save();
+        painter.setClipRect(unpinned_clip);
+        for (int index = pinned_count; index < count() - hidden_tail_count(); ++index) {
+            if (split_height_of(index) == 0 || index == dragged_index)
+                continue;
+            auto box = split_box_rect(index);
+            if (box.isEmpty())
+                continue;
+            auto box_fill = chrome.text;
+            box_fill.setAlpha(12);
+            auto box_edge = chrome.text;
+            box_edge.setAlpha(60);
+            painter.setPen(QPen(box_edge, 1));
+            painter.setBrush(box_fill);
+            painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+            auto line = chrome.text;
+            line.setAlpha(110);
+            painter.setPen(QPen(line, 1.5, Qt::SolidLine, Qt::RoundCap));
+            for (auto const& cell : m_tab_widget->split_sidebar_cells(*m_tab_widget->tab(index))) {
+                auto part = QRectF(visual_tab_rect(m_tab_widget->index_of(cell.tab)));
+                if (part.isEmpty())
+                    continue;
+                // NB: Each line sits in the middle of the gap between two tabs, clear of both.
+                auto half_gap = FlameBird::TabBarInternals::SPLIT_BOX_CELL_GAP / 2.0;
+                if (cell.unit.right() < 0.999)
+                    painter.drawLine(QPointF(part.right() + half_gap, part.top() + 5), QPointF(part.right() + half_gap, part.bottom() - 5));
+                if (cell.unit.bottom() < 0.999)
+                    painter.drawLine(QPointF(part.left() + 8, part.bottom() + half_gap), QPointF(part.right() - 8, part.bottom() + half_gap));
+            }
+        }
+        // The half of the part that a tab dragged onto the box would take.
+        if (auto highlight = split_box_drop_highlight(); !highlight.isEmpty()) {
+            auto fill = Theme::accent();
+            fill.setAlpha(70);
+            auto ring = Theme::accent();
+            painter.setPen(QPen(ring, 1.5));
+            painter.setBrush(fill);
+            painter.drawRoundedRect(QRectF(highlight).adjusted(1, 1, -1, -1), 6, 6);
+        }
+        painter.restore();
     }
 
     auto previously_selected_index = m_previously_selected_tab && m_tab_widget ? m_tab_widget->index_of(m_previously_selected_tab) : -1;
@@ -1520,6 +1412,13 @@ void TabBar::paintEvent(QPaintEvent*)
             painter.setBrush(vertical_tab_hover_surface(Theme::chrome_palette(*this), hover_progress));
             painter.setPen(Qt::NoPen);
             painter.drawPath(tab_path);
+            // FlameBird: Over the veil of a split's box, a tab under the pointer stands out a little more.
+            if (!is_collapsed_vertical && m_tab_widget && m_tab_widget->tab(index) && m_tab_widget->is_split(*m_tab_widget->tab(index))) {
+                auto lift = chrome.text;
+                lift.setAlphaF(0.07 * hover_progress);
+                painter.setBrush(lift);
+                painter.drawPath(tab_path);
+            }
         } else if (selection < 1.0 && is_vertical && !is_collapsed_vertical && is_pinned_tile) {
             // The pinned tiles at the top of the sidebar are always filled, so they read as a grid of buttons. The fill
             // fades as they move into the collapsed sidebar's column, where they are not.
@@ -1554,7 +1453,7 @@ void TabBar::paintEvent(QPaintEvent*)
 
         // FlameBird: an open essential is outlined in the main color of its icon.
         if (is_pinned_tile && !is_collapsed_vertical && tab_for_index && tab_for_index->is_loaded() && !icon.isNull()) {
-            auto rgb = prominent_icon_color(icon);
+            auto rgb = FlameBird::prominent_icon_color(icon);
             auto outline = QColor::fromRgba(rgb);
             if (rgb != 0) {
                 painter.save();
@@ -1839,7 +1738,7 @@ void TabBar::paintEvent(QPaintEvent*)
         // FlameBird: the line parts the folders from the tabs, so without folders there is none.
         if (has_unpinned_shown_tabs() && region.folders_height > 0) {
             painter.setPen(line_color(separator_y));
-            painter.drawLine(QPoint(SECTION_SEPARATOR_INSET, separator_y), QPoint(width() - SECTION_SEPARATOR_INSET, separator_y));
+            painter.drawLine(QPoint(FlameBird::SECTION_SEPARATOR_INSET, separator_y), QPoint(width() - FlameBird::SECTION_SEPARATOR_INSET, separator_y));
         }
     }
 }
@@ -1861,79 +1760,8 @@ void TabBar::contextMenuEvent(QContextMenuEvent* event)
     }
 
     m_pressed_tab = nullptr;
-    auto* tab = m_tab_widget->tab(tab_index);
-    if (!tab)
-        return;
-
-    // FlameBird: the tab can be split with the selected one, or with another of its choosing, or unsplit.
-    QPointer<QMenu> menu = tab->context_menu();
-    QPointer<TabWidget> tab_widget = m_tab_widget;
-    QPointer<Tab> tab_pointer = tab;
-    Vector<QPointer<QAction>> added;
-    auto* first_action = menu->actions().value(0);
-    auto insert = [&](QAction* action) {
-        menu->insertAction(first_action, action);
-        added.append(action);
-    };
-    if (m_tab_widget->split_partner(*tab)) {
-        auto* action = new QAction("Unsplit Tabs", menu);
-        connect(action, &QAction::triggered, this, [tab_widget, tab_pointer] {
-            if (tab_widget && tab_pointer)
-                tab_widget->unsplit_tab(*tab_pointer);
-        });
-        insert(action);
-    } else if (auto* current = m_tab_widget->tab(currentIndex()); current && current != tab) {
-        auto* action = new QAction("Split View with Current Tab", menu);
-        QPointer<Tab> current_pointer = current;
-        connect(action, &QAction::triggered, this, [tab_widget, tab_pointer, current_pointer] {
-            if (tab_widget && tab_pointer && current_pointer)
-                tab_widget->split_tabs(*current_pointer, *tab_pointer);
-        });
-        insert(action);
-    } else if (m_tab_widget->count() > 1) {
-        auto* submenu = new QMenu("Split View With", menu);
-        for (int index = 0; index < m_tab_widget->count() && submenu->actions().size() < 12; ++index) {
-            auto* other = m_tab_widget->tab(index);
-            if (!other || other == tab || is_hidden_tab(index))
-                continue;
-            auto title = tabText(index).isEmpty() ? QStringLiteral("New Tab") : tabText(index);
-            auto* action = submenu->addAction(tabIcon(index), QFontMetrics(submenu->font()).elidedText(title, Qt::ElideRight, 260));
-            QPointer<Tab> other_pointer = other;
-            connect(action, &QAction::triggered, this, [tab_widget, tab_pointer, other_pointer] {
-                if (tab_widget && tab_pointer && other_pointer)
-                    tab_widget->split_tabs(*tab_pointer, *other_pointer);
-            });
-        }
-        insert(submenu->menuAction());
-    }
-    // FlameBird: a tab can be pinned to the space, as a bookmark at the top of the space's folders.
-    if (auto* window = qobject_cast<BrowserWindow*>(this->window()); window && window->can_pin_tab_to_space(*tab)) {
-        auto* action = new QAction("Pin Tab to Space", menu);
-        QPointer<BrowserWindow> window_pointer = window;
-        connect(action, &QAction::triggered, this, [window_pointer, tab_pointer] {
-            if (window_pointer && tab_pointer)
-                window_pointer->pin_tab_to_space(*tab_pointer);
-        });
-        insert(action);
-    }
-    if (!added.is_empty()) {
-        auto* separator = new QAction(menu);
-        separator->setSeparator(true);
-        insert(separator);
-    }
-
-    execute_context_menu(*menu, event->globalPos());
-
-    for (auto& action : added) {
-        if (!action)
-            continue;
-        if (menu)
-            menu->removeAction(action);
-        if (auto* submenu = action->menu())
-            submenu->deleteLater();
-        else
-            action->deleteLater();
-    }
+    if (auto* tab = m_tab_widget->tab(tab_index))
+        execute_tab_context_menu(*tab, event->globalPos()); // FlameBird
 }
 
 void TabBar::dragEnterEvent(QDragEnterEvent* event)
@@ -2019,8 +1847,10 @@ void TabBar::mousePressEvent(QMouseEvent* event)
     }
 
     // NB: QTabBar finds the pressed tab without our scroll offset, so we select it ourselves.
+    // FlameBird: The pressed tab is selected when released without being dragged, so that a tab dragged onto the page
+    //            leaves the selected tab, and the split it may be in, on show.
     if (pressed_tab >= 0 && event->button() == Qt::LeftButton) {
-        setCurrentIndex(pressed_tab);
+        m_tab_widget->set_split_drop_partner(m_tab_widget->tab(currentIndex()));
     } else if (event->button() == Qt::LeftButton && start_window_move()) {
         event->accept();
         return;
@@ -2085,15 +1915,11 @@ void TabBar::mouseReleaseEvent(QMouseEvent* event)
     if (m_strip_drag_card && event->button() == Qt::LeftButton) {
         auto dragged_tab = s_active_tab_dragged_tab;
         auto drop_index = drop_index_at(event->pos());
-        auto folder_id = dragged_tab && !dragged_tab->is_pinned() ? m_sidebar_folders->folder_at(event->globalPosition().toPoint()) : QString {};
-        end_strip_drag();
-        if (!folder_id.isEmpty()) {
-            if (auto* source_window = qobject_cast<BrowserWindow*>(window()); source_window && dragged_tab)
-                source_window->file_tab_in_folder(*dragged_tab, ak_string_from_qstring(folder_id));
-            clear_drop_preview();
+        if (dragged_tab && drop_on_flamebird_targets(*dragged_tab, event->globalPosition().toPoint())) { // FlameBird
             event->accept();
             return;
         }
+        end_strip_drag();
         if (auto* source_window = qobject_cast<BrowserWindow*>(window()); source_window && dragged_tab) {
             if (auto current_index = source_window->tab_index(dragged_tab); current_index >= 0)
                 source_window->move_tab_to_window(current_index, *source_window, drop_index);
@@ -2119,6 +1945,12 @@ void TabBar::mouseReleaseEvent(QMouseEvent* event)
             event->accept();
             return;
         }
+    }
+
+    // FlameBird: A tab pressed and released without being dragged is selected (see mousePressEvent()).
+    if (event->button() == Qt::LeftButton && pressed_tab && m_tab_widget) {
+        if (auto index = m_tab_widget->index_of(pressed_tab); index >= 0 && tab_index_at(event->pos()) == index)
+            setCurrentIndex(index);
     }
 
     if (tab_layout() == TabLayout::Horizontal)
@@ -2866,18 +2698,8 @@ void TabBar::update_strip_drag(QPoint position)
         return;
     }
 
-    // FlameBird: a tab dragged onto a folder in the sidebar is filed in it when dropped.
-    auto folder_id = dragged_tab->is_pinned() ? QString {} : m_sidebar_folders->folder_at(mapToGlobal(position));
-    m_sidebar_folders->set_drop_folder(folder_id);
-    if (!folder_id.isEmpty()) {
-        auto card_rect = tab_drag_card_rect(m_tab_widget->index_of(dragged_tab));
-        auto card_position = QPoint(position.x() - m_position_in_selected_tab_while_dragging.x() + m_tab_drag_card_offset.x(), position.y() - m_position_in_selected_tab_while_dragging.y() + m_tab_drag_card_offset.y());
-        if (tab_layout() == TabLayout::Horizontal)
-            card_position.setY(card_rect.top());
-        m_strip_drag_card->move(mapTo(window(), card_position) - QPoint(TAB_DRAG_IMAGE_MARGIN, TAB_DRAG_IMAGE_MARGIN));
-        hide_drop_preview();
+    if (drag_over_flamebird_targets(*dragged_tab, position)) // FlameBird
         return;
-    }
 
     if (!m_tab_widget->tab_drop_area_contains(*this, position)) {
         auto card = m_tab_drag_pixmap;
@@ -2916,7 +2738,7 @@ void TabBar::end_strip_drag()
     delete m_strip_drag_card;
     m_strip_drag_card = nullptr;
     m_tab_drag_pixmap = {};
-    m_sidebar_folders->set_drop_folder({});
+    end_flamebird_drag_targets(); // FlameBird
     // NB: This can run from within the filter itself, as Escape cancels the drag.
     m_strip_drag_cancellation_filter->deleteLater();
     QApplication::instance()->removeEventFilter(m_strip_drag_cancellation_filter);
@@ -3219,7 +3041,7 @@ TabBar::PinnedRegion TabBar::pinned_region_for(int pinned_count) const
     // FlameBird: a little room, with no line, parts the essentials from the folders below them. A line divides the
     // folders/essentials from the tabs below them only when that next section is non-empty.
     if (region.count > 0 && region.folders_height > 0)
-        region.folders_top += ESSENTIALS_FOLDERS_GAP;
+        region.folders_top += FlameBird::ESSENTIALS_FOLDERS_GAP;
     region.height = region.folders_top + region.folders_height + (has_unpinned_shown_tabs() ? PINNED_TABS_SEPARATOR_HEIGHT : 0);
     region.scrolls = region.height > height() / 2;
     return region;
@@ -3228,27 +3050,6 @@ TabBar::PinnedRegion TabBar::pinned_region_for(int pinned_count) const
 bool TabBar::pinned_tabs_are_tiles() const
 {
     return tab_layout() == TabLayout::Horizontal || (tab_layout() == TabLayout::VerticalExpanded && !m_pinned_tabs_in_rows);
-}
-
-// FlameBird: the open tab of a sidebar folder's bookmark is shown by its bookmark, in the folder, rather than in the
-// list of tabs. It sits at the end of the strip, which leaves it out.
-int TabBar::hidden_tail_count() const
-{
-    if (!m_tab_widget || tab_layout() == TabLayout::Horizontal)
-        return 0;
-    int hidden = 0;
-    for (int index = count() - 1; index >= 0; --index) {
-        auto* tab = m_tab_widget->tab(index);
-        if (!tab || !tab->folder_entry_id().has_value())
-            break;
-        ++hidden;
-    }
-    return hidden;
-}
-
-bool TabBar::is_hidden_tab(int index) const
-{
-    return index >= count() - hidden_tail_count();
 }
 
 QRect TabBar::visual_tab_rect(int index) const
@@ -3291,8 +3092,21 @@ QRect TabBar::vertical_tab_rect(int index, PinnedRegion const& region) const
         return { mix(tile.left(), row_in_column.left()), mix(tile.top(), row_in_column.top()), mix(tile.width(), row_in_column.width()), mix(tile.height(), row_in_column.height()) };
     }
 
-    auto unpinned_index = index - region.count;
-    return { vertical_tabs_left(), VERTICAL_TAB_BAR_END_ROOM + region.height + (unpinned_index * VERTICAL_TAB_HEIGHT) - m_scroll_offset, vertical_bar_width(), VERTICAL_TAB_HEIGHT };
+    // FlameBird: the tabs of a split each take their part of the split's box.
+    if (auto box = split_box_rect(index); !box.isEmpty()) {
+        static constexpr int BOX_PADDING = FlameBird::TabBarInternals::SPLIT_BOX_PADDING;
+        static constexpr int CELL_GAP = FlameBird::TabBarInternals::SPLIT_BOX_CELL_GAP;
+        static constexpr int BOX_SIDE_PADDING = FlameBird::TabBarInternals::SPLIT_BOX_SIDE_PADDING;
+        auto inner = QRectF(box).adjusted(BOX_SIDE_PADDING, BOX_PADDING, -BOX_SIDE_PADDING, -BOX_PADDING);
+        for (auto const& cell : m_tab_widget->split_sidebar_cells(*m_tab_widget->tab(index))) {
+            if (cell.tab != m_tab_widget->tab(index))
+                continue;
+            QRectF part { inner.left() + (cell.unit.left() * inner.width()), inner.top() + (cell.unit.top() * inner.height()), cell.unit.width() * inner.width(), cell.unit.height() * inner.height() };
+            part.adjust(cell.unit.left() > 0 ? CELL_GAP / 2.0 : 0, cell.unit.top() > 0 ? CELL_GAP / 2.0 : 0, cell.unit.right() < 0.999 ? -CELL_GAP / 2.0 : 0, cell.unit.bottom() < 0.999 ? -CELL_GAP / 2.0 : 0);
+            return part.toRect();
+        }
+    }
+    return { vertical_tabs_left(), VERTICAL_TAB_BAR_END_ROOM + region.height + unpinned_height_before(index) - m_scroll_offset, vertical_bar_width(), VERTICAL_TAB_HEIGHT };
 }
 
 int TabBar::tab_index_at(QPoint const& position) const
@@ -3334,21 +3148,19 @@ int TabBar::tab_index_at(QPoint const& position) const
         return -1;
     }
 
-    auto index = region.count + ((y - region.height + m_scroll_offset) / VERTICAL_TAB_HEIGHT);
-    if (index >= count())
-        return -1;
-
-    if (!visual_tab_rect(index).contains(position))
-        return -1;
-
-    return index;
+    // FlameBird: a row can hold two split tabs, so the tab is found by where it is drawn.
+    for (int index = region.count; index < count() - hidden_tail_count(); ++index) {
+        if (visual_tab_rect(index).contains(position))
+            return index;
+    }
+    return -1;
 }
 
 QSize TabBar::vertical_size_hint(int tab_count) const
 {
     auto region = pinned_region();
     tab_count = min(tab_count, count() - hidden_tail_count());
-    return { vertical_tab_width(m_available_width, tab_layout()), (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + (max(0, tab_count - region.count) * VERTICAL_TAB_HEIGHT) };
+    return { vertical_tab_width(m_available_width, tab_layout()), (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + unpinned_height_before(tab_count) };
 }
 
 bool TabBar::vertical_tabs_are_on_right() const
@@ -3361,7 +3173,8 @@ int TabBar::max_scroll_offset() const
     if (tab_layout() == TabLayout::Horizontal)
         return count() > 0 ? max(0, tabRect(count() - 1).right() + 1 - width()) : 0;
     auto region = pinned_region();
-    return max(0, (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + ((count() - hidden_tail_count() - region.count) * VERTICAL_TAB_HEIGHT) - height());
+    auto shown = count() - hidden_tail_count();
+    return max(0, (2 * VERTICAL_TAB_BAR_END_ROOM) + region.height + unpinned_height_before(shown) - height());
 }
 
 void TabBar::set_scroll_offset(int offset)
@@ -3400,7 +3213,7 @@ void TabBar::ensure_tab_visible(int index)
     // Where the tab sits in the part of the bar that scrolls.
     auto tab_top = index < region.count
         ? (index / region.columns) * region.tile_height
-        : region.height + ((index - region.count) * VERTICAL_TAB_HEIGHT) - region.fixed_height();
+        : region.height + unpinned_height_before(index) - region.fixed_height();
     auto tab_bottom = tab_top + VERTICAL_TAB_HEIGHT;
     auto visible_height = height() - (2 * VERTICAL_TAB_BAR_END_ROOM) - region.fixed_height();
 
@@ -3620,6 +3433,9 @@ void TabBar::update_tab_button_geometry()
         // NB: Every row shows its close button, but for while the sidebar opens or closes, as the titles fade.
         auto is_toggling = m_tab_widget && m_tab_widget->vertical_tabs_are_toggling();
         auto should_be_visible = index != dragged_index && has_room_for_icon && (button != close_button || !is_toggling);
+        // FlameBird: In a split's box, only the selected tab and the one under the pointer show their close buttons.
+        if (button == close_button && index != currentIndex() && index != m_hovered_tab_index && m_tab_widget && m_tab_widget->tab(index) && m_tab_widget->is_split(*m_tab_widget->tab(index)))
+            should_be_visible = false;
         if (button->isVisible() != should_be_visible) {
             button->setVisible(should_be_visible);
             did_update_button = true;
@@ -3759,64 +3575,6 @@ bool TabBar::start_window_move()
     return handle->startSystemMove();
 }
 
-// FlameBird: the divider between two split tabs, which is dragged to share the room between them, and double-clicked to
-// share it evenly.
-class SplitHandle final : public QWidget {
-public:
-    explicit SplitHandle(TabWidget& tab_widget, QWidget& parent)
-        : QWidget(&parent)
-        , m_tab_widget(tab_widget)
-    {
-        setCursor(Qt::SplitHCursor);
-        setAttribute(Qt::WA_Hover);
-        setToolTip("Drag to resize. Double-click to share evenly.");
-        hide();
-    }
-
-private:
-    virtual void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        auto color = Theme::chrome(*this).text;
-        color.setAlpha(m_dragging ? 150 : (underMouse() ? 110 : 55));
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        auto grip_height = min(44, height() / 3);
-        painter.drawRoundedRect(QRectF((width() - 4) / 2.0, (height() - grip_height) / 2.0, 4, grip_height), 2, 2);
-    }
-
-    virtual void mousePressEvent(QMouseEvent* event) override
-    {
-        if (event->button() != Qt::LeftButton)
-            return;
-        m_dragging = true;
-        update();
-    }
-
-    virtual void mouseMoveEvent(QMouseEvent* event) override
-    {
-        if (!m_dragging)
-            return;
-        m_tab_widget.set_split_ratio_from(mapToParent(event->position().toPoint()).x());
-    }
-
-    virtual void mouseReleaseEvent(QMouseEvent*) override
-    {
-        m_dragging = false;
-        update();
-    }
-
-    virtual void mouseDoubleClickEvent(QMouseEvent*) override
-    {
-        if (auto* parent = parentWidget())
-            m_tab_widget.set_split_ratio_from(parent->width() / 2);
-    }
-
-    TabWidget& m_tab_widget;
-    bool m_dragging { false };
-};
-
 TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
     : QWidget(parent)
     , m_show_all_tabs_button(Application::settings().appearance().show_all_tabs_button)
@@ -3844,38 +3602,12 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
     m_tab_bar->installEventFilter(this);
 
     m_toolbar = new WindowToolbar(is_private, this);
-    m_toolbar->sidebar_footer_widget_for_id = [this](StringView id) -> QWidget* {
-        if (!toolbar_is_in_sidebar())
-            return nullptr;
-        if (id == SIDEBAR_MENU_ID) {
-            if (m_sidebar_top_buttons.contains_slow(SIDEBAR_MENU_ID))
-                return nullptr;
-            m_ladybird_button->set_tile_vertical_offset(0);
-            return m_ladybird_buttons;
-        }
-        if (id == SIDEBAR_WINDOW_CONTROLS_ID) {
-            if (use_native_macos_window_controls() || m_sidebar_top_buttons.contains_slow(SIDEBAR_WINDOW_CONTROLS_ID) || m_vertical_tabs_toggling || !m_window_controls_visible)
-                return nullptr;
-            return m_window_controls;
-        }
-        return nullptr;
-    };
+    initialize_sidebar_footer(); // FlameBird
     m_toolbar->installEventFilter(this);
     m_toolbar->sidebar_footer().installEventFilter(this);
     m_stacked_widget = new QStackedWidget(this);
     m_stacked_widget->installEventFilter(this);
-    m_split_handle = new SplitHandle(*this, *m_stacked_widget);
-    m_split_left_marker = new QWidget(m_stacked_widget);
-    m_split_right_marker = new QWidget(m_stacked_widget);
-    for (auto* marker : { m_split_left_marker, m_split_right_marker }) {
-        marker->setAttribute(Qt::WA_TransparentForMouseEvents);
-        marker->hide();
-    }
-    // Clicking into the other half of a split selects its tab.
-    connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) {
-        if (now && m_split_shown_partner && m_split_shown_partner->isAncestorOf(now))
-            set_current_tab(m_split_shown_partner);
-    });
+    initialize_split_view(); // FlameBird
     m_page_column = new QWidget(this);
     m_page_column->installEventFilter(this);
     m_toolbar_placeholder = new QWidget(m_page_column);
@@ -4003,75 +3735,7 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
     m_vertical_tab_bar_column->setAttribute(Qt::WA_NativeWindow);
 #endif
     m_vertical_tab_bar_column_layout = new QVBoxLayout(m_vertical_tab_bar_column);
-    // FlameBird: reuse the existing bookmark actions and nested menus in the expanded sidebar. This keeps bookmark
-    // editing, drag-and-drop, and persistence identical to the normal bookmarks bar while giving Essentials a
-    // dedicated folder area below the tabs.
-    m_sidebar_bookmarks_bar = new BookmarksBar(m_vertical_tab_bar_column);
-    m_sidebar_bookmarks_bar->setObjectName("FlameBirdSidebarBookmarks");
-    m_sidebar_bookmarks_bar->setOrientation(Qt::Vertical);
-    m_sidebar_bookmarks_bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_sidebar_bookmarks_bar->setMaximumHeight(220);
-    m_sidebar_bookmarks_bar->setVisible(false);
-    m_sidebar_bookmarks_bar->set_is_sidebar(true);
-    m_sidebar_bookmarks_bar->setProperty(WINDOW_DRAG_REGION_PROPERTY, false);
-
-    m_sidebar_bookmarks_add_button = new QToolButton(m_vertical_tab_bar_column);
-    m_sidebar_bookmarks_add_button->setText("+");
-    m_sidebar_bookmarks_add_button->setToolTip("Create bookmark folder");
-    m_sidebar_bookmarks_add_button->setAccessibleName("Create bookmark folder");
-    m_sidebar_bookmarks_add_button->setAutoRaise(true);
-    m_sidebar_bookmarks_add_button->setFixedHeight(28);
-    m_sidebar_bookmarks_add_button->setVisible(false);
-    connect(m_sidebar_bookmarks_add_button, &QToolButton::clicked, this, [this] {
-        bool accepted = false;
-        auto title = QInputDialog::getText(this, "New bookmark folder", "Folder name:", QLineEdit::Normal, {}, &accepted);
-        if (!accepted || title.trimmed().isEmpty())
-            return;
-        // In a space, the folder goes into the space's own.
-        auto const& root_folder_id = m_sidebar_bookmarks_bar->root_folder_id();
-        Application::bookmark_store().add_folder(ak_string_from_qstring(title.trimmed()), root_folder_id.has_value() ? Optional<String const&> { *root_folder_id } : Optional<String const&> {});
-    });
-
-    m_space_switcher = new QWidget(m_vertical_tab_bar_column);
-    m_space_switcher->setObjectName("FlameBirdSpaceSwitcher");
-    m_space_switcher->setProperty(WINDOW_DRAG_REGION_PROPERTY, false);
-    auto* space_switcher_layout = new QHBoxLayout(m_space_switcher);
-    space_switcher_layout->setContentsMargins(6, 2, 6, 4);
-    space_switcher_layout->setSpacing(2);
-    m_space_switcher->setVisible(false);
-
-    m_media_center = new QWidget(m_vertical_tab_bar_column);
-    m_media_center->setObjectName("FlameBirdMediaCenter");
-    m_media_center->setProperty(WINDOW_DRAG_REGION_PROPERTY, false);
-    auto* media_center_layout = new QVBoxLayout(m_media_center);
-    media_center_layout->setContentsMargins(8, 4, 8, 4);
-    media_center_layout->setSpacing(4);
-    m_media_card = new MediaCard(m_media_center);
-    m_media_card->setVisible(false);
-    media_center_layout->addWidget(m_media_card);
-    m_sidebar_pip_frame = new SidebarPipFrame(m_media_card);
-    m_sidebar_pip_frame->setVisible(false);
-    m_media_card->set_picture_in_picture_frame(*m_sidebar_pip_frame);
-    m_media_card->on_volume_change = [this](float volume) {
-        if (auto* tab = media_card_tab(); tab && tab->is_loaded())
-            tab->view().set_page_volume(volume);
-    };
-    m_media_card->on_mute_toggle = [this] {
-        if (auto* tab = media_card_tab(); tab && tab->is_loaded())
-            tab->view().toggle_page_mute_state();
-    };
-    m_media_card->on_picture_in_picture_request = [] {
-        if (auto* hub = HubConnection::the_if_connected())
-            hub->async_media_session_action(Web::Bindings::MediaSessionAction::Enterpictureinpicture, {}, {}, {});
-    };
-    m_media_card->on_pop_out = [this] { pop_out_sidebar_pip(); };
-    m_media_card->on_return_to_sidebar = [this] { return_sidebar_pip(); };
-    m_media_center_rows = new QWidget(m_media_center);
-    auto* media_center_rows_layout = new QVBoxLayout(m_media_center_rows);
-    media_center_rows_layout->setContentsMargins(0, 0, 0, 0);
-    media_center_rows_layout->setSpacing(2);
-    media_center_layout->addWidget(m_media_center_rows);
-    m_media_center->setVisible(false);
+    initialize_sidebar_sections(); // FlameBird
 
     m_vertical_tab_bar_column->setProperty(VERTICAL_TABS_RESIZE_HANDLE_HOVERED_PROPERTY, false);
     m_vertical_tab_bar_column->setProperty(VERTICAL_TABS_RESIZE_HANDLE_ACTIVE_PROPERTY, false);
@@ -4147,25 +3811,7 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
         update_vertical_tabs_hover_expanded();
     });
 
-    m_autohide_poll_timer = new QTimer(this);
-    m_autohide_poll_timer->setInterval(AUTOHIDE_POLL_INTERVAL_MS);
-    connect(m_autohide_poll_timer, &QTimer::timeout, this, [this]() {
-        update_autohide();
-    });
-
-    m_autohidden_sidebar_animation = new QVariantAnimation(this);
-    connect(m_autohidden_sidebar_animation, &QVariantAnimation::valueChanged, this, [this](QVariant const& value) {
-        m_autohidden_sidebar_progress = value.toReal();
-        update_vertical_tabs_overlay_geometry();
-        update_vertical_tabs_content_overlay();
-    });
-    connect(m_autohidden_sidebar_animation, &QVariantAnimation::finished, this, [this]() {
-        // NB: The sidebar that slid out is hidden only now, so that it is seen leaving.
-        update_tab_chrome_visibility();
-        update_vertical_tabs_overlay_geometry();
-        update_vertical_tabs_resize_handle();
-        update_vertical_tabs_content_overlay();
-    });
+    initialize_autohide(); // FlameBird
 
     m_main_layout = new QVBoxLayout(this);
     m_main_layout->setSpacing(0);
@@ -4286,6 +3932,9 @@ void TabWidget::insert_tab(int index, Tab* widget, QString const& label)
         // A tab that hasn't loaded gets the filter for its view once it has one.
         auto did_load = [this, widget] {
             widget->view().installEventFilter(this);
+            // FlameBird: The sidebar that floats over the page couldn't float over a page that had no view yet.
+            if (tab(current_index()) == widget)
+                update_vertical_tabs_content_overlay();
         };
         connect(widget, &Tab::loaded, this, did_load, Qt::SingleShotConnection);
     }
@@ -4321,6 +3970,9 @@ Tab* TabWidget::replace_tab(int index, Tab* widget)
     } else {
         auto did_load = [this, widget] {
             widget->view().installEventFilter(this);
+            // FlameBird: The sidebar that floats over the page couldn't float over a page that had no view yet.
+            if (tab(current_index()) == widget)
+                update_vertical_tabs_content_overlay();
         };
         connect(widget, &Tab::loaded, this, did_load, Qt::SingleShotConnection);
     }
@@ -4368,113 +4020,6 @@ Tab* TabWidget::take_tab(int index)
     update_tab_layout();
     update_tab_button_visibility();
     return as<Tab>(widget);
-}
-
-TabWidget::SplitGroup* TabWidget::split_group_of(Tab const* tab)
-{
-    if (!tab)
-        return nullptr;
-    for (auto& group : m_split_groups) {
-        if (group.left == tab || group.right == tab)
-            return &group;
-    }
-    return nullptr;
-}
-
-Tab* TabWidget::split_partner(Tab const& tab) const
-{
-    for (auto const& group : m_split_groups) {
-        if (group.left == &tab)
-            return group.right;
-        if (group.right == &tab)
-            return group.left;
-    }
-    return nullptr;
-}
-
-void TabWidget::split_tabs(Tab& left, Tab& right)
-{
-    if (&left == &right || index_of(&left) < 0 || index_of(&right) < 0)
-        return;
-    unsplit_tab(left);
-    unsplit_tab(right);
-    m_split_groups.append({ &left, &right, 0.5 });
-    // The tabs of a split sit together in the tab strip.
-    auto left_index = index_of(&left);
-    auto right_index = index_of(&right);
-    if (right_index != left_index + 1 && !left.is_pinned() && !right.is_pinned())
-        m_tab_bar->moveTab(right_index, right_index > left_index ? left_index + 1 : left_index);
-    if (this->tab(current_index()) != &left && this->tab(current_index()) != &right)
-        set_current_tab(&left);
-    apply_split_layout();
-    m_tab_bar->update();
-}
-
-void TabWidget::unsplit_tab(Tab& tab)
-{
-    m_split_groups.remove_all_matching([&](auto const& group) { return group.left == &tab || group.right == &tab || !group.left || !group.right; });
-    apply_split_layout();
-    m_tab_bar->update();
-}
-
-void TabWidget::set_split_ratio_from(int x)
-{
-    auto* group = split_group_of(this->tab(current_index()));
-    if (!group || m_stacked_widget->width() <= 0)
-        return;
-    group->ratio = clamp(static_cast<qreal>(x) / m_stacked_widget->width(), 0.2, 0.8);
-    apply_split_layout();
-}
-
-// The selected tab's split shows both of its tabs side by side, the selected one marked by a line in the accent color
-// along its top. Any other tab that was shown beside the selected one before is hidden again.
-void TabWidget::apply_split_layout()
-{
-    if (m_applying_split_layout)
-        return;
-    TemporaryChange applying { m_applying_split_layout, true };
-    m_split_groups.remove_all_matching([&](auto const& group) { return !group.left || !group.right || index_of(group.left) < 0 || index_of(group.right) < 0; });
-
-    auto* current = this->tab(current_index());
-    auto* group = split_group_of(current);
-    Tab* partner = group ? (group->left == current ? group->right.data() : group->left.data()) : nullptr;
-    if (m_split_shown_partner && m_split_shown_partner != partner && m_split_shown_partner != current)
-        m_split_shown_partner->hide();
-    m_split_shown_partner = partner;
-
-    auto rect = m_stacked_widget->rect();
-    if (!group) {
-        m_split_handle->hide();
-        m_split_left_marker->hide();
-        m_split_right_marker->hide();
-        if (current && current->geometry() != rect)
-            current->setGeometry(rect);
-        return;
-    }
-
-    static constexpr int SPLIT_GAP = 8;
-    static constexpr int MARKER_HEIGHT = 3;
-    auto left_width = qRound((rect.width() - SPLIT_GAP) * group->ratio);
-    QRect left_rect { 0, MARKER_HEIGHT, left_width, rect.height() - MARKER_HEIGHT };
-    QRect right_rect { left_width + SPLIT_GAP, MARKER_HEIGHT, rect.width() - left_width - SPLIT_GAP, rect.height() - MARKER_HEIGHT };
-    group->left->setGeometry(left_rect);
-    group->right->setGeometry(right_rect);
-    group->left->show();
-    group->right->show();
-
-    auto accent = Theme::accent();
-    auto quiet = Theme::chrome(*this).separator;
-    auto mark = [&](QWidget* marker, QRect const& pane, bool selected) {
-        marker->setGeometry(pane.left(), 0, pane.width(), MARKER_HEIGHT);
-        marker->setStyleSheet(QStringLiteral("background: %1; border-radius: 1px;").arg((selected ? accent : quiet).name(QColor::HexArgb)));
-        marker->show();
-        marker->raise();
-    };
-    mark(m_split_left_marker, left_rect, group->left == current);
-    mark(m_split_right_marker, right_rect, group->right == current);
-    m_split_handle->setGeometry(left_width, 0, SPLIT_GAP, rect.height());
-    m_split_handle->show();
-    m_split_handle->raise();
 }
 
 void TabWidget::set_current_tab(Tab* widget)
@@ -5052,7 +4597,7 @@ void TabWidget::dropEvent(QDropEvent* event)
 bool TabWidget::eventFilter(QObject* watched, QEvent* event)
 {
     // The stack lays out only the selected tab, over all of it, so a split is laid out again after it.
-    if (watched == m_stacked_widget && m_split_shown_partner && !m_applying_split_layout) {
+    if (watched == m_stacked_widget && !m_split_shown_tabs.is_empty() && !m_applying_split_layout) {
         if (event->type() == QEvent::Resize)
             apply_split_layout();
         else if (event->type() == QEvent::LayoutRequest)
@@ -5080,43 +4625,8 @@ bool TabWidget::eventFilter(QObject* watched, QEvent* event)
         return true;
     }
 
-    // FlameBird: outside the sidebar, the toolbar takes the space's colors too. Floating over the page, it also has a
-    // clear edge toward the page, as the floating sidebar does.
-    if (watched == m_toolbar && event->type() == QEvent::Paint && m_toolbar->parentWidget() != m_vertical_tab_bar_column) {
-        auto floats = autohides_toolbar() && m_toolbar_follows_page_column;
-        if (floats || !m_space_colors.is_empty()) {
-            QPainter painter(m_toolbar);
-            auto const& chrome = Theme::chrome(*this);
-            auto rect = QRectF(m_toolbar->rect());
-            painter.fillRect(rect, chrome.toolbar);
-            SpaceTheme::paint_tint(painter, rect, m_space_colors);
-            if (floats) {
-                painter.setRenderHint(QPainter::Antialiasing, false);
-                painter.setPen(QPen(chrome.divider, 1));
-                painter.drawLine(m_toolbar->rect().bottomLeft(), m_toolbar->rect().bottomRight());
-            }
-            return true;
-        }
-    }
-
-    // FlameBird: the strip of tabs along the top takes the space's colors too.
-    if (watched == m_tab_bar_row && event->type() == QEvent::Paint && !m_space_colors.is_empty()) {
-        QPainter painter(m_tab_bar_row);
-        QStyleOption option;
-        option.initFrom(m_tab_bar_row);
-        m_tab_bar_row->style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, m_tab_bar_row);
-        SpaceTheme::paint_tint(painter, QRectF(m_tab_bar_row->rect()), m_space_colors);
+    if (filter_sidebar_event(watched, event)) // FlameBird
         return true;
-    }
-
-    // FlameBird: a right click on an empty part of the sidebar, or on anything in it without a menu of its own (which
-    // passes the click on to the column), opens the sidebar's menu.
-    if (watched == m_vertical_tab_bar_column && event->type() == QEvent::ContextMenu) {
-        if (auto* window = qobject_cast<BrowserWindow*>(this->window())) {
-            window->show_sidebar_context_menu(static_cast<QContextMenuEvent*>(event)->globalPos());
-            return true;
-        }
-    }
 
     if (watched == m_tab_bar_row || watched == m_vertical_tab_bar_column) {
         auto* tab_strip = static_cast<QWidget*>(watched);
@@ -5422,17 +4932,9 @@ bool TabWidget::vertical_tabs_hold_window_controls() const
 {
     if (!m_window_controls_visible || !m_vertical_tabs_expanded)
         return false;
-    // FlameBird: window buttons placed in one of the sidebar's rows are there whichever side the sidebar is on.
-    if (sidebar_rows_place_window_controls())
-        return true;
+    if (auto held = sidebar_holds_window_controls(); held.has_value()) // FlameBird
+        return *held;
     return window_controls_are_on_left() != vertical_tabs_are_on_right();
-}
-
-bool TabWidget::sidebar_rows_place_window_controls() const
-{
-    if (use_native_macos_window_controls() || !m_toolbar || !toolbar_is_in_sidebar())
-        return false;
-    return m_sidebar_top_buttons.contains_slow(SIDEBAR_WINDOW_CONTROLS_ID) || m_toolbar->sidebar_button_ids().contains_slow(SIDEBAR_WINDOW_CONTROLS_ID);
 }
 
 // The Ladybird button keeps clear of the controls held by the expanded sidebar.
@@ -5855,12 +5357,6 @@ bool TabWidget::bookmarks_are_in_sidebar() const
     return false;
 }
 
-bool TabWidget::shows_all_tabs_button() const
-{
-    // FlameBird: omit the All Tabs button from the sidebar; Ctrl+Shift+A still opens it.
-    return m_show_all_tabs_button && m_tab_bar->tab_layout() == TabLayout::Horizontal;
-}
-
 int TabWidget::sidebar_footer_reserved_height() const
 {
     return WindowToolbar::sidebar_footer_height() * (m_show_sidebar_button && !vertical_tabs_effectively_expanded() ? 2 : 1);
@@ -6053,85 +5549,7 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
             m_vertical_tabs_toggle_button->setVisible(m_show_sidebar_button);
         }
         if (toolbar_is_in_sidebar()) {
-            // FlameBird: the row holds the buttons chosen in Customize Sidebar, in their order. The window buttons
-            // keep to the window's edge unless they were placed in a row.
-            auto on_right = vertical_tabs_are_on_right();
-            auto has_controls = !use_native_macos_window_controls() && vertical_tabs_hold_window_controls();
-            auto controls_placed = sidebar_rows_place_window_controls();
-            auto controls_at_edge = has_controls && !controls_placed;
-            auto trailing_margin = (on_right && controls_at_edge) ? 0 : SIDEBAR_TOGGLE_PAGE_SIDE_MARGIN;
-            auto leading_margin = (!on_right && controls_at_edge) ? 0 : SIDEBAR_TOGGLE_PAGE_SIDE_MARGIN;
-            top_row_layout->setContentsMargins(leading_margin, 0, trailing_margin, 0);
-            top_row_layout->addStrut(WindowToolbar::toolbar_height(should_show_window_controls_in_tab_toolbar()));
-
-            if (!on_right && controls_at_edge) {
-                auto ladybird_leading_room = sidebar_ladybird_button_inset(true) - vertical_tabs_side_margin(true) - LADYBIRD_BUTTON_FOCUS_RING_ROOM;
-                if (!m_vertical_tabs_toggling)
-                    top_row_layout->addWidget(m_window_controls, 0, Qt::AlignVCenter);
-                ladybird_leading_room -= m_window_controls->sizeHint().width();
-                top_row_layout->addSpacing(max(0, ladybird_leading_room));
-            }
-
-            auto const& foot_ids = m_toolbar->sidebar_button_ids();
-            bool placed_navigation = false;
-            bool placed_downloads = false;
-            bool previous_was_button = false;
-            for (auto const& id : m_sidebar_top_buttons) {
-                if (id == SIDEBAR_SPACER_ID) {
-                    top_row_layout->addStretch(1);
-                    previous_was_button = false;
-                    continue;
-                }
-                QWidget* widget = nullptr;
-                if (id == SIDEBAR_MENU_ID) {
-                    m_ladybird_buttons->setParent(m_vertical_tab_bar_column);
-                    m_ladybird_button->set_tile_vertical_offset(0);
-                    widget = m_ladybird_buttons;
-                } else if (id == SIDEBAR_WINDOW_CONTROLS_ID) {
-                    // NB: While the sidebar toggles, a picture of the controls floats in their place.
-                    if (!has_controls || m_vertical_tabs_toggling)
-                        continue;
-                    m_window_controls->setParent(m_vertical_tab_bar_column);
-                    widget = m_window_controls;
-                } else if (id == SIDEBAR_NAVIGATION_ID) {
-                    auto& navigation_buttons = m_toolbar->navigation_buttons();
-                    placed_navigation = true;
-                    navigation_buttons.show();
-                    // NB: While the sidebar toggles, the buttons are placed by move_toolbar_with_toggling_sidebar().
-                    if (toggle_moves_toolbar()) {
-                        navigation_buttons.setParent(m_vertical_tab_bar_column);
-                        continue;
-                    }
-                    widget = &navigation_buttons;
-                } else if (id == "downloads"sv) {
-                    widget = &m_toolbar->downloads_button();
-                    widget->setParent(m_vertical_tab_bar_column);
-                    placed_downloads = true;
-                } else if (sidebar_button_fits_row(id, SidebarButtonRow::Top)) {
-                    auto* button = m_toolbar->create_sidebar_button(id, *m_vertical_tab_bar_column);
-                    m_sidebar_top_extra_buttons.append(button);
-                    widget = button;
-                }
-                if (!widget)
-                    continue;
-                if (previous_was_button)
-                    top_row_layout->addSpacing(4);
-                top_row_layout->addWidget(widget, 0, Qt::AlignVCenter);
-                widget->show();
-                previous_was_button = true;
-            }
-            if (!m_sidebar_top_buttons.contains_slow(SIDEBAR_MENU_ID) && !foot_ids.contains_slow(SIDEBAR_MENU_ID))
-                m_ladybird_buttons->hide();
-            if (!placed_navigation)
-                m_toolbar->navigation_buttons().hide();
-            m_toolbar->set_downloads_in_sidebar_top(placed_downloads);
-
-            if (on_right && controls_at_edge && !m_vertical_tabs_toggling) {
-                top_row_layout->addSpacing(SIDEBAR_TOGGLE_MINIMUM_GAP);
-                top_row_layout->addWidget(m_window_controls, 0, Qt::AlignVCenter);
-            }
-            // The foot takes the menu or the window buttons back when it holds them.
-            m_toolbar->place_sidebar_buttons();
+            lay_out_sidebar_top_row(top_row_layout); // FlameBird
         } else if (vertical_tabs_are_on_right()) {
             m_toolbar->set_downloads_in_sidebar_top(false);
             top_row_layout->addStretch(1);
@@ -6203,19 +5621,9 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
     }
 
     m_vertical_tab_bar_column_layout->addWidget(m_tab_bar);
-    // NB: The space's folders are drawn inside the tab bar now, so the bar of bookmarks below it stays hidden.
-    m_sidebar_bookmarks_bar->setVisible(false);
-    m_sidebar_bookmarks_add_button->setVisible(false);
     m_vertical_tab_bar_column_layout->addWidget(m_new_tab_button, 0, vertical_tabs_are_on_right() ? Qt::AlignRight : Qt::AlignLeft);
-    m_new_tab_button->setVisible(m_sidebar_contents.new_tab_button);
     m_vertical_tab_bar_column_layout->addStretch(1);
-    m_vertical_tab_bar_column_layout->addWidget(m_media_center);
-    update_media_center();
-    m_space_switcher->setVisible(m_sidebar_contents.space_switcher && m_vertical_tabs_expanded && m_tab_bar_visible && !m_is_private_window);
-    if (m_space_button)
-        m_space_button->hide();
-    m_vertical_tab_bar_column_layout->addWidget(m_space_switcher);
-    install_sidebar_mouse_navigation();
+    lay_out_sidebar_sections(); // FlameBird
 
     // The toolbar's other buttons sit at the bottom of the sidebar that holds it.
     if (m_vertical_tabs_expanded && toolbar_is_in_sidebar() && !toggle_moves_toolbar()) {
@@ -6230,19 +5638,8 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
 void TabWidget::paint_vertical_tabs_column()
 {
     QPainter painter(m_vertical_tab_bar_column);
-    if (autohides_sidebar()) {
-        // FlameBird: the floating panel is a rounded card with a hairline edge, and the page shows past its corners.
-        auto const& chrome = Theme::chrome(*this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        auto card = QRectF(m_vertical_tab_bar_column->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        painter.setPen(QPen(chrome.divider, 1));
-        painter.setBrush(chrome.sidebar);
-        painter.drawRoundedRect(card, AUTOHIDE_FLOATING_RADIUS, AUTOHIDE_FLOATING_RADIUS);
-        QPainterPath card_path;
-        card_path.addRoundedRect(card, AUTOHIDE_FLOATING_RADIUS, AUTOHIDE_FLOATING_RADIUS);
-        SpaceTheme::paint_tint(painter, card, m_space_colors, &card_path);
-        return;
-    }
+    if (autohides_sidebar()) // FlameBird
+        return paint_floating_sidebar(painter);
     QStyleOption option;
     option.initFrom(m_vertical_tab_bar_column);
     m_vertical_tab_bar_column->style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, m_vertical_tab_bar_column);
@@ -6627,6 +6024,7 @@ void TabWidget::update_tab_chrome_visibility()
 
     auto show_window_controls = m_window_controls_visible
         && m_tab_bar_visible
+        && !sidebar_hides_window_controls() // FlameBird
         && (is_horizontal || (!use_native_macos_window_controls() && (vertical_tabs_hold_window_controls() || toolbar_is_in_sidebar())));
     if (m_window_controls_reveal) {
         // NB: Without a toolbar row or a tab strip, nothing holds the window controls, so they stay out of sight.
@@ -6696,31 +6094,7 @@ void TabWidget::update_vertical_tabs_overlay_geometry()
         return;
     }
 
-    auto chrome_rect = vertical_tabs_chrome_rect();
-    // The auto-hidden sidebar floats as a panel inset from the window's edges, and slides in from its side.
-    if (autohides_sidebar()) {
-        auto margin = AUTOHIDE_FLOATING_MARGIN;
-        // FlameBird: on the right, the panel keeps clear of the page's scrollbar at the window's edge, so that the
-        // scrollbar can still be dragged while the panel shows.
-        auto edge_room = vertical_tabs_are_on_right() ? margin + AUTOHIDE_SCROLLBAR_ROOM : margin;
-        chrome_rect = QRect {
-            vertical_tabs_are_on_right() ? width() - chrome_rect.width() - edge_room : margin,
-            margin,
-            chrome_rect.width(),
-            max(0, height() - (2 * margin)),
-        };
-        auto hidden_width = qRound((1 - m_autohidden_sidebar_progress) * (chrome_rect.width() + edge_room + 1));
-        chrome_rect.translate(vertical_tabs_are_on_right() ? hidden_width : -hidden_width, 0);
-    }
-    m_vertical_tab_bar_column->setGeometry(chrome_rect);
-    // FlameBird: the floating panel is cut to its rounded shape, so that nothing inside it shows past its corners.
-    if (autohides_sidebar()) {
-        QPainterPath shape;
-        shape.addRoundedRect(QRectF(QPointF(), QSizeF(chrome_rect.size())), AUTOHIDE_FLOATING_RADIUS, AUTOHIDE_FLOATING_RADIUS);
-        m_vertical_tab_bar_column->setMask(QRegion(shape.toFillPolygon().toPolygon()));
-    } else if (!m_vertical_tab_bar_column->mask().isEmpty()) {
-        m_vertical_tab_bar_column->clearMask();
-    }
+    set_sidebar_column_geometry(vertical_tabs_chrome_rect()); // FlameBird: floats while it auto-hides.
     m_vertical_tab_bar_column->show();
     m_vertical_tab_bar_column->raise();
 
@@ -6767,24 +6141,14 @@ void TabWidget::update_vertical_tabs_content_overlay()
     int overlap = 0;
     if (m_tab_bar_visible && m_vertical_tabs_hover_expanded && m_tab_bar->tab_layout() != TabLayout::Horizontal)
         overlap = max(0, current_vertical_tabs_width() - vertical_tabs_layout_width());
-    // FlameBird: the revealed auto-hidden sidebar floats over the page, which shows around it, rather than stepping
-    // aside for it.
-    auto floats_over_page = autohides_sidebar() && autohidden_sidebar_is_shown() && m_tab_bar->tab_layout() != TabLayout::Horizontal;
-    auto* current_view = tab(index) && tab(index)->is_loaded() ? &tab(index)->view() : nullptr;
-    auto* floating_view = floats_over_page ? current_view : nullptr;
-    if (m_sidebar_floating_view != floating_view) {
-        if (m_sidebar_floating_view)
-            m_sidebar_floating_view->remove_floating_surface(*m_vertical_tab_bar_column);
-        if (floating_view)
-            floating_view->add_floating_surface(*m_vertical_tab_bar_column);
-        m_sidebar_floating_view = floating_view;
-    }
+    update_sidebar_floating_view(index); // FlameBird
 
     auto left = vertical_tabs_are_on_right() ? 0 : overlap;
     auto right = vertical_tabs_are_on_right() ? overlap : 0;
 
-    if (auto* current = tab(index))
+    if (auto* current = tab(index); current && current->is_loaded())
         current->view().set_vertical_tab_overlay_insets(left, right);
+    update_split_overlay_insets(left, right); // FlameBird
 }
 
 void TabWidget::defer_update_vertical_tabs_hover_expanded()
@@ -6801,206 +6165,6 @@ void TabWidget::update_vertical_tabs_hover_expanded()
 
     if (!cursor_is_over_vertical_tabs())
         set_vertical_tabs_hover_expanded(false);
-}
-
-void TabWidget::set_autohide(bool sidebar, bool toolbar)
-{
-    if (m_autohide_sidebar == sidebar && m_autohide_toolbar == toolbar)
-        return;
-
-    m_autohide_sidebar = sidebar;
-    m_autohide_toolbar = toolbar;
-    m_autohidden_sidebar_revealed = false;
-    m_autohidden_toolbar_revealed = false;
-    m_autohidden_sidebar_animation->stop();
-    m_autohidden_sidebar_progress = 0;
-    m_autohidden_sidebar_idle_polls = 0;
-    m_autohidden_toolbar_idle_polls = 0;
-
-    if (m_autohide_sidebar || m_autohide_toolbar)
-        m_autohide_poll_timer->start();
-    else
-        m_autohide_poll_timer->stop();
-
-    rebuild_layout();
-    update_vertical_tabs_content_overlay();
-    update_autohidden_toolbar_overlay();
-}
-
-bool TabWidget::autohides_sidebar() const
-{
-    return m_autohide_sidebar && m_tab_bar_visible && m_vertical_tabs_enabled && m_vertical_tabs_expanded && !m_vertical_tabs_toggling;
-}
-
-// Only a toolbar that lies over the top of the page column can hide. In the sidebar, it hides along with the sidebar.
-bool TabWidget::autohides_toolbar() const
-{
-    return m_autohide_toolbar && m_tab_bar_visible && m_toolbar_follows_page_column;
-}
-
-bool TabWidget::toolbar_should_be_visible() const
-{
-    if (!m_tab_bar_visible)
-        return false;
-    return !autohides_toolbar() || m_autohidden_toolbar_revealed;
-}
-
-void TabWidget::reveal_autohidden_sidebar()
-{
-    if (autohides_sidebar())
-        set_autohidden_sidebar_revealed(true);
-}
-
-void TabWidget::reveal_autohidden_chrome_for_location_editing()
-{
-    if (autohides_toolbar())
-        set_autohidden_toolbar_revealed(true);
-    if (autohides_sidebar() && toolbar_is_in_sidebar())
-        set_autohidden_sidebar_revealed(true);
-}
-
-// The chrome stays while something in it is being used: a menu or popover is open, a button is held, or it holds the
-// focus, such as the address field while it is edited.
-bool TabWidget::autohidden_chrome_is_in_use(QWidget const& chrome) const
-{
-    if (QApplication::activePopupWidget())
-        return true;
-    if (QGuiApplication::mouseButtons() != Qt::NoButton)
-        return true;
-
-    // NB: Popovers and the address field's floating panel are windows of their own, so this follows parents across
-    //     windows rather than using isAncestorOf().
-    auto belongs_to = [](QWidget const* widget, QWidget const& ancestor) {
-        for (; widget; widget = widget->parentWidget()) {
-            if (widget == &ancestor)
-                return true;
-        }
-        return false;
-    };
-
-    if (belongs_to(QApplication::focusWidget(), chrome))
-        return true;
-    if (auto* active_window = QApplication::activeWindow(); active_window && active_window != window() && belongs_to(active_window, *this))
-        return true;
-    return false;
-}
-
-void TabWidget::update_autohide()
-{
-    if (!isVisible())
-        return;
-
-    auto cursor = mapFromGlobal(QCursor::pos());
-    auto pointer_in_window = rect().contains(cursor);
-
-    if (autohides_sidebar()) {
-        if (!m_autohidden_sidebar_revealed) {
-            auto at_edge = vertical_tabs_are_on_right()
-                ? cursor.x() >= width() - AUTOHIDE_REVEAL_EDGE_SIZE && cursor.x() < width() + AUTOHIDE_REVEAL_OUTSIDE_SIZE
-                : cursor.x() < AUTOHIDE_REVEAL_EDGE_SIZE && cursor.x() >= -AUTOHIDE_REVEAL_OUTSIDE_SIZE;
-            auto within_height = cursor.y() >= 0 && cursor.y() < height();
-            // NB: Over a page's own scrollbar or a menu the edge is still the sidebar's, unless a button is held, as
-            //     while selecting text or dragging.
-            if (within_height && at_edge && QGuiApplication::mouseButtons() == Qt::NoButton)
-                set_autohidden_sidebar_revealed(true);
-        } else {
-            auto near_sidebar = m_vertical_tab_bar_column->geometry().adjusted(-AUTOHIDE_KEEP_MARGIN, -AUTOHIDE_FLOATING_MARGIN, AUTOHIDE_KEEP_MARGIN, AUTOHIDE_FLOATING_MARGIN).contains(cursor)
-                || (vertical_tabs_are_on_right() ? cursor.x() >= width() - AUTOHIDE_REVEAL_EDGE_SIZE : cursor.x() < AUTOHIDE_REVEAL_EDGE_SIZE);
-            if (near_sidebar || m_is_resizing_vertical_tabs || autohidden_chrome_is_in_use(*m_vertical_tab_bar_column))
-                m_autohidden_sidebar_idle_polls = 0;
-            else if (++m_autohidden_sidebar_idle_polls >= AUTOHIDE_IDLE_POLLS_BEFORE_HIDING)
-                set_autohidden_sidebar_revealed(false);
-        }
-    } else if (m_autohidden_sidebar_revealed) {
-        set_autohidden_sidebar_revealed(false);
-    }
-
-    if (autohides_toolbar()) {
-        auto page_top_left = m_page_column->mapTo(this, QPoint());
-        auto page_x_range_contains = [&](int x) { return x >= page_top_left.x() && x < page_top_left.x() + m_page_column->width(); };
-        if (!m_autohidden_toolbar_revealed) {
-            auto at_edge = cursor.y() >= page_top_left.y() && cursor.y() < page_top_left.y() + AUTOHIDE_REVEAL_EDGE_SIZE;
-            if (pointer_in_window && at_edge && page_x_range_contains(cursor.x()))
-                set_autohidden_toolbar_revealed(true);
-        } else {
-            auto near_toolbar = cursor.y() < m_toolbar->geometry().bottom() + AUTOHIDE_KEEP_MARGIN && page_x_range_contains(cursor.x());
-            if (near_toolbar || autohidden_chrome_is_in_use(*m_toolbar))
-                m_autohidden_toolbar_idle_polls = 0;
-            else if (++m_autohidden_toolbar_idle_polls >= AUTOHIDE_IDLE_POLLS_BEFORE_HIDING)
-                set_autohidden_toolbar_revealed(false);
-        }
-    } else if (m_autohidden_toolbar_revealed) {
-        set_autohidden_toolbar_revealed(false);
-    }
-}
-
-void TabWidget::set_autohidden_sidebar_revealed(bool revealed)
-{
-    m_autohidden_sidebar_idle_polls = 0;
-    if (m_autohidden_sidebar_revealed == revealed)
-        return;
-
-    m_autohidden_sidebar_revealed = revealed;
-    m_autohidden_sidebar_animation->stop();
-    update_tab_chrome_visibility();
-    update_vertical_tabs_resize_handle();
-    place_toolbar_over_page_column();
-
-    // The sidebar slides from wherever it is, so a reveal that changes its mind halfway turns around smoothly.
-    auto target = revealed ? 1.0 : 0.0;
-    auto duration = SystemAppearance::prefers_reduced_motion() ? Motion::INSTANT : (revealed ? Motion::BASE : Motion::FAST);
-    if (duration == Motion::INSTANT) {
-        m_autohidden_sidebar_progress = target;
-        update_tab_chrome_visibility();
-        update_vertical_tabs_overlay_geometry();
-        update_vertical_tabs_resize_handle();
-        update_vertical_tabs_content_overlay();
-        return;
-    }
-    m_autohidden_sidebar_animation->setEasingCurve(revealed ? Motion::enter_easing() : Motion::exit_easing());
-    m_autohidden_sidebar_animation->setDuration(qRound(duration * qAbs(target - m_autohidden_sidebar_progress)));
-    m_autohidden_sidebar_animation->setStartValue(m_autohidden_sidebar_progress);
-    m_autohidden_sidebar_animation->setEndValue(target);
-    m_autohidden_sidebar_animation->start();
-}
-
-bool TabWidget::autohidden_sidebar_is_shown() const
-{
-    return m_autohidden_sidebar_revealed || m_autohidden_sidebar_progress > 0;
-}
-
-void TabWidget::set_autohidden_toolbar_revealed(bool revealed)
-{
-    m_autohidden_toolbar_idle_polls = 0;
-    if (m_autohidden_toolbar_revealed == revealed)
-        return;
-
-    m_autohidden_toolbar_revealed = revealed;
-    place_toolbar_over_page_column();
-    if (revealed)
-        m_toolbar->raise();
-    // NB: The revealed sidebar stays above the toolbar.
-    if (m_vertical_tab_bar_column->isVisible())
-        m_vertical_tab_bar_column->raise();
-    update_autohidden_toolbar_overlay();
-}
-
-// The page's own surface steps aside where the revealed toolbar lies over it.
-void TabWidget::update_autohidden_toolbar_overlay()
-{
-    auto index = current_index();
-    if (index < 0)
-        return;
-    auto* current = tab(index);
-    if (!current || !current->is_loaded())
-        return;
-
-    int height = 0;
-    if (autohides_toolbar() && m_autohidden_toolbar_revealed) {
-        auto view_top = current->view().mapTo(this, QPoint()).y();
-        height = max(0, m_toolbar->geometry().bottom() + 1 - view_top);
-    }
-    current->view().set_toolbar_overlay_height(height);
 }
 
 void TabWidget::update_window_button_icons()
@@ -7277,1211 +6441,23 @@ void TabCaptureIndicator::paintEvent(QPaintEvent*)
 
 }
 
-namespace Ladybird {
-
-// FlameBird: one round button per space, the current one filled with the accent, and one more to add a space. A
-// space's button has a menu to rename or delete it, and the wheel over the row moves between the spaces.
-class SpaceSwitcherButton final : public QToolButton {
-public:
-    using QToolButton::QToolButton;
-
-    Function<void(int)> on_wheel;
-
-private:
-    virtual void wheelEvent(QWheelEvent* event) override
-    {
-        auto delta = event->angleDelta().x() != 0 ? event->angleDelta().x() : event->angleDelta().y();
-        if (delta != 0 && on_wheel)
-            on_wheel(delta > 0 ? -1 : 1);
-        event->accept();
-    }
-};
-
-// FlameBird: a space at the foot of the sidebar is just its icon. The current one is drawn in full, with a dot below
-// it in the accent color; the others are quieter until hovered.
-class SpaceDotButton final : public QToolButton {
-public:
-    SpaceDotButton(QWidget* parent, QPixmap icon, QPixmap muted_icon, bool current)
-        : QToolButton(parent)
-        , m_icon(AK::move(icon))
-        , m_muted_icon(AK::move(muted_icon))
-        , m_current(current)
-    {
-        setFixedSize(30, 32);
-        setCursor(Qt::PointingHandCursor);
-        setFocusPolicy(Qt::NoFocus);
-        setAttribute(Qt::WA_Hover);
-    }
-
-    Function<void(int)> on_wheel;
-
-private:
-    virtual void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        auto text = Theme::chrome_palette(*this).color(QPalette::ButtonText);
-        auto hovered = underMouse();
-        if (hovered || isDown()) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(text.red(), text.green(), text.blue(), isDown() ? 44 : 28));
-            painter.drawRoundedRect(QRectF(2, 1, width() - 4, height() - 7), 8, 8);
-        }
-        auto const& pixmap = (m_current || hovered) ? m_icon : m_muted_icon;
-        auto side = pixmap.width() / pixmap.devicePixelRatio();
-        painter.drawPixmap(QPointF((width() - side) / 2.0, ((height() - 6) - side) / 2.0 + 1), pixmap);
-        if (m_current) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(Theme::accent());
-            painter.drawEllipse(QPointF(width() / 2.0, height() - 3.0), 2.0, 2.0);
-        }
-    }
-
-    virtual void wheelEvent(QWheelEvent* event) override
-    {
-        auto delta = event->angleDelta().x() != 0 ? event->angleDelta().x() : event->angleDelta().y();
-        if (delta != 0 && on_wheel)
-            on_wheel(delta > 0 ? -1 : 1);
-        event->accept();
-    }
-
-    QPixmap m_icon;
-    QPixmap m_muted_icon;
-    bool m_current { false };
-};
-
-void TabWidget::update_space_switcher()
-{
-    if (!m_space_switcher)
-        return;
-    auto* window = qobject_cast<BrowserWindow*>(this->window());
-    if (!window)
-        return;
-
-    auto* layout = m_space_switcher->layout();
-    while (auto* item = layout->takeAt(0)) {
-        if (auto* widget = item->widget())
-            widget->deleteLater();
-        delete item;
-    }
-
-    auto palette = Theme::chrome_palette(*this);
-    auto text = palette.color(QPalette::ButtonText);
-    auto quiet_text = QColor(text.red(), text.green(), text.blue(), 120);
-    auto device_pixel_ratio = m_space_switcher->devicePixelRatioF();
-
-    QPointer<BrowserWindow> window_pointer = window;
-    auto wheel = [window_pointer]() -> Function<void(int)> {
-        return [window_pointer](int direction) {
-            if (window_pointer)
-                window_pointer->switch_to_adjacent_space(direction);
-        };
-    };
-
-    auto current_id = window->current_space_id();
-    m_space_colors.clear();
-    if (auto current = Application::space_store().find(current_id); current.has_value() && !m_is_private_window) {
-        for (auto const& color : current->colors)
-            m_space_colors.append(SpaceTheme::color_from_hex(qstring_from_ak_string(color)));
-    }
-    m_vertical_tab_bar_column->update();
-    m_tab_bar_row->update();
-    m_toolbar->update();
-    m_tab_bar->update();
-    // The spaces sit centered, and a quiet button after them makes another.
-    as<QHBoxLayout>(*layout).addStretch(1);
-    for (auto const& space : Application::space_store().spaces()) {
-        auto* button = new SpaceDotButton(m_space_switcher, space_icon_pixmap(space, text, 18, device_pixel_ratio), space_icon_pixmap(space, quiet_text, 18, device_pixel_ratio), space.id == current_id);
-        button->setToolTip(qstring_from_ak_string(space.name));
-        button->setAccessibleName(qstring_from_ak_string(space.name));
-        button->setContextMenuPolicy(Qt::CustomContextMenu);
-        button->on_wheel = wheel();
-        connect(button, &QToolButton::clicked, this, [window_pointer, id = space.id] {
-            if (window_pointer)
-                window_pointer->switch_to_space(id);
-        });
-        connect(button, &QWidget::customContextMenuRequested, this, [this, button, window_pointer, id = space.id](QPoint position) {
-            QMenu menu(this);
-            menu.addAction("Edit Space…", [window_pointer, id] {
-                if (window_pointer)
-                    window_pointer->edit_space(id);
-            });
-            menu.addAction("Theme Colors…", [window_pointer, id] {
-                if (window_pointer)
-                    window_pointer->choose_space_colors(id);
-            });
-            menu.addSeparator();
-            auto* delete_action = menu.addAction("Delete Space…", [window_pointer, id] {
-                if (window_pointer)
-                    window_pointer->delete_space(id);
-            });
-            delete_action->setEnabled(Application::space_store().spaces().size() > 1);
-            menu.exec(button->mapToGlobal(position));
-        });
-        layout->addWidget(button);
-    }
-    {
-        auto plus = Ladybird::create_chrome_icon_pixmap(ChromeIcon::NewTab, quiet_text, device_pixel_ratio);
-        auto plus_hovered = Ladybird::create_chrome_icon_pixmap(ChromeIcon::NewTab, text, device_pixel_ratio);
-        auto* new_space = new SpaceDotButton(m_space_switcher, plus_hovered, plus, false);
-        new_space->setToolTip("New Space…");
-        new_space->setAccessibleName("New Space");
-        new_space->on_wheel = wheel();
-        connect(new_space, &QToolButton::clicked, this, [window_pointer] {
-            if (window_pointer)
-                window_pointer->create_space();
-        });
-        layout->addWidget(new_space);
-    }
-    as<QHBoxLayout>(*layout).addStretch(1);
-    m_toolbar->update_space_selectors();
-    install_sidebar_mouse_navigation();
-    update_space_button();
-}
-
-void TabWidget::set_sidebar_pip_widget(QWidget* widget, Gfx::IntSize aspect_ratio)
-{
-    if (m_sidebar_pip && m_sidebar_pip != widget)
-        clear_sidebar_pip_widget(m_sidebar_pip);
-    m_sidebar_pip = widget;
-    m_sidebar_pip_aspect_ratio = aspect_ratio;
-    widget->setParent(m_sidebar_pip_frame);
-    m_sidebar_pip_frame->layout()->addWidget(widget);
-    m_sidebar_pip_frame->set_aspect_ratio(aspect_ratio);
-    widget->show();
-    update_media_center();
-}
-
-void TabWidget::clear_sidebar_pip_widget(QWidget* widget)
-{
-    if (m_sidebar_pip == widget) {
-        m_sidebar_pip = nullptr;
-        if (m_sidebar_pip_popout) {
-            m_sidebar_pip_popout->hide();
-            m_sidebar_pip_popout->deleteLater();
-            m_sidebar_pip_popout = nullptr;
-        }
-    }
-    if (widget)
-        widget->deleteLater();
-    update_media_center();
-}
-
-void TabWidget::set_sidebar_pip_aspect_ratio(Gfx::IntSize aspect_ratio)
-{
-    m_sidebar_pip_aspect_ratio = aspect_ratio;
-    m_sidebar_pip_frame->set_aspect_ratio(aspect_ratio);
-    if (auto* popout = static_cast<SidebarPipPopout*>(m_sidebar_pip_popout.data()))
-        popout->set_aspect_ratio(aspect_ratio);
-}
-
-// FlameBird: the same view moves to a window of its own and back, so the video plays on without a break.
-void TabWidget::pop_out_sidebar_pip()
-{
-    if (!m_sidebar_pip || m_sidebar_pip_popout)
-        return;
-    auto* popout = new SidebarPipPopout(*this, m_sidebar_pip_aspect_ratio);
-    popout->on_close = [this] { return_sidebar_pip(); };
-    m_sidebar_pip_frame->layout()->removeWidget(m_sidebar_pip);
-    m_sidebar_pip->setParent(popout);
-    popout->layout()->addWidget(m_sidebar_pip);
-    m_sidebar_pip->show();
-    m_sidebar_pip_popout = popout;
-    popout->show();
-    popout->raise();
-    update_media_center();
-}
-
-void TabWidget::return_sidebar_pip()
-{
-    if (!m_sidebar_pip_popout)
-        return;
-    auto* popout = m_sidebar_pip_popout.data();
-    m_sidebar_pip_popout = nullptr;
-    if (m_sidebar_pip) {
-        popout->layout()->removeWidget(m_sidebar_pip);
-        m_sidebar_pip->setParent(m_sidebar_pip_frame);
-        m_sidebar_pip_frame->layout()->addWidget(m_sidebar_pip);
-        m_sidebar_pip->show();
-    }
-    popout->hide();
-    popout->deleteLater();
-    m_media_card->set_expanded(true);
-    update_media_center();
-}
-
-Tab* TabWidget::media_card_tab() const
-{
-    if (m_media_tab && index_of(m_media_tab) >= 0)
-        return m_media_tab;
-    return nullptr;
-}
-
-// FlameBird: what the media center shows is rebuilt whenever the playing media or a tab's sound changes. The video
-// frame stays, as it holds a live view.
-void TabWidget::update_media_center()
-{
-    if (!m_media_center)
-        return;
-    auto* window = qobject_cast<BrowserWindow*>(this->window());
-
-    auto* rows_layout = m_media_center_rows->layout();
-    while (auto* item = rows_layout->takeAt(0)) {
-        if (auto* widget = item->widget())
-            widget->deleteLater();
-        delete item;
-    }
-
-    auto palette = Theme::chrome_palette(*this);
-    auto text = palette.color(QPalette::ButtonText);
-    auto hover = QColor(text.red(), text.green(), text.blue(), 56);
-    auto button_style = QStringLiteral("QToolButton { border: none; border-radius: 6px; padding: 2px 4px; color: %1; background: transparent; } "
-                                       "QToolButton:hover { background: %2; }")
-                            .arg(text.name(QColor::HexArgb), hover.name(QColor::HexArgb));
-    auto make_button = [&](QWidget* parent, QString const& glyph, QString const& tool_tip) {
-        auto* button = new QToolButton(parent);
-        button->setText(glyph);
-        button->setToolTip(tool_tip);
-        button->setAccessibleName(tool_tip);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setAutoRaise(true);
-        button->setStyleSheet(button_style);
-        return button;
-    };
-
-    // What is playing, with its controls.
-    auto const& state = Application::the().media_session_state();
-    auto shows_now_playing = state.has_value() && (!state->title.is_empty() || state->playback_state != Web::Bindings::MediaSessionPlaybackState::None);
-    m_media_card->set_state(state);
-
-    // The tabs that make sound, or that were muted while they did.
-    auto audible_tabs = 0;
-    if (window) {
-        for (int index = 0; index < count(); ++index) {
-            auto* tab = this->tab(index);
-            if (!tab || !tab->is_loaded())
-                continue;
-            auto muted = tab->view().page_mute_state() == Web::HTML::MuteState::Muted;
-            if (!muted && !tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio))
-                continue;
-            ++audible_tabs;
-            // The card's volume is for the tab that plays, preferring the one in view.
-            if (!m_media_tab || index_of(m_media_tab) < 0 || index == current_index() || !m_media_tab->is_loaded())
-                m_media_tab = tab;
-
-            auto* row = new QWidget(m_media_center_rows);
-            auto* row_layout = new QHBoxLayout(row);
-            row_layout->setContentsMargins(0, 0, 0, 0);
-            row_layout->setSpacing(2);
-            auto* go_to_tab = make_button(row, {}, "Go to tab");
-            go_to_tab->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-            go_to_tab->setIcon(m_tab_bar->tabIcon(index));
-            go_to_tab->setText(go_to_tab->fontMetrics().elidedText(m_tab_bar->tabText(index), Qt::ElideRight, 150));
-            go_to_tab->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-            go_to_tab->setStyleSheet(button_style + QStringLiteral(" QToolButton { text-align: left; }"));
-            QPointer<Tab> tab_pointer = tab;
-            connect(go_to_tab, &QToolButton::clicked, this, [this, tab_pointer] {
-                if (tab_pointer)
-                    set_current_tab(tab_pointer);
-            });
-            row_layout->addWidget(go_to_tab, 1);
-            auto* mute = make_button(row, muted ? QStringLiteral("🔇") : QStringLiteral("🔊"), muted ? "Unmute tab" : "Mute tab");
-            connect(mute, &QToolButton::clicked, this, [tab_pointer] {
-                if (tab_pointer && tab_pointer->is_loaded())
-                    tab_pointer->view().toggle_page_mute_state();
-            });
-            row_layout->addWidget(mute);
-            rows_layout->addWidget(row);
-        }
-    }
-
-    // The card stands for what plays while there is any, and for the video in Picture-in-Picture.
-    auto shows_card = shows_now_playing || m_sidebar_pip;
-    m_media_card->setVisible(shows_card);
-    if (shows_card) {
-        if (auto* tab = media_card_tab(); tab && tab->is_loaded()) {
-            m_media_card->set_volume(tab->view().page_volume(), tab->view().page_mute_state() == Web::HTML::MuteState::Muted);
-            m_media_card->set_fallback_preview(m_tab_bar->tabIcon(index_of(tab)));
-        }
-        m_media_card->set_picture_in_picture_state(m_sidebar_pip != nullptr, m_sidebar_pip_popout != nullptr);
-    }
-    // FlameBird: while the card shows, it stands for what plays, with no list of tabs under it.
-    m_media_center_rows->setVisible(audible_tabs > 0 && !shows_card);
-    auto has_content = shows_card || audible_tabs > 0;
-    m_media_center->setVisible(has_content && m_vertical_tabs_enabled && m_vertical_tabs_expanded && m_tab_bar_visible);
-}
-
-void TabWidget::set_sidebar_contents(SidebarContents contents)
-{
-    if (m_sidebar_contents == contents)
-        return;
-    m_sidebar_contents = contents;
-    m_tab_bar->set_shows_sidebar_folders(contents.folders);
-    m_tab_bar->set_pinned_tabs_in_rows((m_vertical_tabs_hover_expanded && !m_vertical_tabs_expanded) || !contents.essentials_as_icons);
-    rebuild_layout();
-}
-
-void TabWidget::set_sidebar_buttons(Vector<String> top_ids, Vector<String> foot_ids)
-{
-    if (m_sidebar_top_buttons == top_ids && m_toolbar->sidebar_button_ids() == foot_ids)
-        return;
-    m_sidebar_top_buttons = AK::move(top_ids);
-    m_toolbar->set_sidebar_buttons(AK::move(foot_ids));
-    if (m_vertical_tabs_expanded && toolbar_is_in_sidebar())
-        rebuild_layout();
-}
-
-void TabWidget::update_space_button()
-{
-    auto* window = qobject_cast<BrowserWindow*>(this->window());
-    if (!window)
-        return;
-    if (!m_space_button) {
-        auto* button = new SpaceSwitcherButton(m_tab_bar_row);
-        button->setObjectName("FlameBirdSpaceButton");
-        button->setProperty(WINDOW_DRAG_REGION_PROPERTY, false);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
-        button->setPopupMode(QToolButton::InstantPopup);
-        QPointer<BrowserWindow> window_pointer = window;
-        button->on_wheel = [window_pointer](int direction) {
-            if (window_pointer)
-                window_pointer->switch_to_adjacent_space(direction);
-        };
-        auto* menu = new QMenu(button);
-        connect(menu, &QMenu::aboutToShow, this, [menu, window_pointer] {
-            if (!window_pointer)
-                return;
-            window_pointer->fill_space_menu(*menu);
-            menu->addSeparator();
-            menu->addAction("Customize Tabs and Sidebar…", [window_pointer] {
-                if (window_pointer)
-                    window_pointer->show_customize_sidebar();
-            });
-        });
-        button->setMenu(menu);
-        m_space_button = button;
-        if (m_sidebar_mouse_navigation_filter)
-            m_space_button->installEventFilter(m_sidebar_mouse_navigation_filter);
-    }
-
-    auto current_id = window->current_space_id();
-    auto space = Application::space_store().find(current_id);
-    auto name = space.has_value() ? qstring_from_ak_string(space->name) : QStringLiteral("Space");
-    auto button_text = Theme::chrome_palette(*this).color(QPalette::ButtonText);
-    m_space_button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_space_button->setIconSize({ 16, 16 });
-    m_space_button->setIcon(space.has_value() ? space_icon(*space, button_text, 16, m_space_button->devicePixelRatioF()) : QIcon());
-    m_space_button->setText(name);
-    m_space_button->setToolTip("Spaces — the wheel moves between them");
-
-    auto palette = Theme::chrome_palette(*this);
-    auto text = palette.color(QPalette::ButtonText);
-    m_space_button->setStyleSheet(QStringLiteral("QToolButton { border: none; border-radius: 9px; padding: 3px 10px; background: %1; color: %2; font-weight: 600; }"
-                                                 " QToolButton:hover { background: %3; } QToolButton::menu-indicator { image: none; width: 0; }")
-            .arg(QColor(text.red(), text.green(), text.blue(), 24).name(QColor::HexArgb), text.name(QColor::HexArgb), QColor(text.red(), text.green(), text.blue(), 48).name(QColor::HexArgb)));
-    auto shows = m_sidebar_contents.space_switcher && !m_is_private_window && !m_vertical_tabs_enabled;
-    m_space_button->setVisible(shows);
-}
-
-}
-
-namespace Ladybird {
-
-// FlameBird: the mouse's back and forward buttons move between the spaces while the pointer is over the sidebar.
-class SidebarMouseNavigationFilter final : public QObject {
-public:
-    explicit SidebarMouseNavigationFilter(TabWidget& tab_widget)
-        : QObject(&tab_widget)
-        , m_tab_widget(tab_widget)
-    {
-    }
-
-private:
-    virtual bool eventFilter(QObject*, QEvent* event) override
-    {
-        if (event->type() != QEvent::MouseButtonPress && event->type() != QEvent::MouseButtonDblClick)
-            return false;
-        auto button = static_cast<QMouseEvent*>(event)->button();
-        if (button != Qt::BackButton && button != Qt::ForwardButton)
-            return false;
-        if (auto* window = qobject_cast<BrowserWindow*>(m_tab_widget.window()))
-            window->switch_to_adjacent_space(button == Qt::BackButton ? -1 : 1);
-        return true;
-    }
-
-    TabWidget& m_tab_widget;
-};
-
-void TabWidget::install_sidebar_mouse_navigation()
-{
-    if (!m_sidebar_mouse_navigation_filter)
-        m_sidebar_mouse_navigation_filter = new SidebarMouseNavigationFilter(*this);
-    m_vertical_tab_bar_column->installEventFilter(m_sidebar_mouse_navigation_filter);
-    for (auto* child : m_vertical_tab_bar_column->findChildren<QWidget*>())
-        child->installEventFilter(m_sidebar_mouse_navigation_filter);
-    // With the tabs along the top, the strip does the same.
-    m_tab_bar_row->installEventFilter(m_sidebar_mouse_navigation_filter);
-    m_tab_bar->installEventFilter(m_sidebar_mouse_navigation_filter);
-    if (m_space_button)
-        m_space_button->installEventFilter(m_sidebar_mouse_navigation_filter);
-}
-
-bool TabWidget::sidebar_contains(QPoint global_position) const
-{
-    if (!m_vertical_tab_bar_column->isVisible() || m_tab_bar->tab_layout() == TabLayout::Horizontal)
-        return false;
-    return m_vertical_tab_bar_column->rect().contains(m_vertical_tab_bar_column->mapFromGlobal(global_position));
-}
-
-// The folders' rows are as tall as the tabs, and indented by this much for each folder they are in.
-static constexpr int SIDEBAR_FOLDER_INDENT = 14;
-static constexpr int SIDEBAR_FOLDER_CHEVRON_SIZE = 8;
-// The folders that were closed, which stay closed in every window for as long as the browser runs.
-static HashTable<String> s_closed_sidebar_folders;
-
-int TabBar::sidebar_folders_height() const
-{
-    if (!m_sidebar_folders || !m_shows_sidebar_folders || tab_layout() != TabLayout::VerticalExpanded)
-        return 0;
-    return m_sidebar_folders->content_height();
-}
-
-void TabBar::sidebar_folders_changed()
-{
-    updateGeometry();
-    update_tab_button_geometry();
-    update();
-}
-
-void TabBar::update_sidebar_folders_geometry()
-{
-    if (!m_sidebar_folders)
-        return;
-    auto region = pinned_region();
-    if (tab_layout() != TabLayout::VerticalExpanded || region.folders_height <= 0) {
-        m_sidebar_folders->hide();
-        return;
-    }
-    QRect geometry {
-        vertical_tabs_left(),
-        VERTICAL_TAB_BAR_END_ROOM + region.folders_top - (region.scrolls ? m_scroll_offset : 0),
-        vertical_bar_width(),
-        region.folders_height,
-    };
-    if (m_sidebar_folders->geometry() != geometry)
-        m_sidebar_folders->setGeometry(geometry);
-    m_sidebar_folders->show();
-    m_sidebar_folders->raise();
-}
-
-SidebarFolders::SidebarFolders(TabBar& tab_bar)
-    : QWidget(&tab_bar)
-    , BookmarkStoreObserver(Application::bookmark_store())
-    , m_tab_bar(tab_bar)
-{
-    setMouseTracking(true);
-    setAttribute(Qt::WA_TranslucentBackground);
-    hide();
-    refresh();
-}
-
-int SidebarFolders::content_height() const
-{
-    return static_cast<int>(m_rows.size()) * VERTICAL_TAB_HEIGHT;
-}
-
-void SidebarFolders::set_root_folder(Optional<String> folder_id, Vector<String> space_folder_ids)
-{
-    if (m_root_folder_id == folder_id && m_space_folder_ids == space_folder_ids)
-        return;
-    m_root_folder_id = AK::move(folder_id);
-    m_space_folder_ids = AK::move(space_folder_ids);
-    refresh();
-}
-
-void SidebarFolders::add_rows(Vector<BookmarkItem> const& items, int depth, Optional<String> parent_folder_id)
-{
-    auto& store = Application::bookmark_store();
-    for (auto const& item : items) {
-        // The spaces' folders, and the essentials' folders shown as tiles above, stay out of the list.
-        if (m_space_folder_ids.contains_slow(item.id))
-            continue;
-
-        Row row;
-        row.id = item.id;
-        row.depth = depth;
-        row.parent_folder_id = parent_folder_id;
-        if (item.is_folder()) {
-            row.is_folder = true;
-            row.title = qstring_from_ak_string(item.folder().title.value_or("Folder"_string));
-            if (auto const& color = item.folder().color; color.has_value()) {
-                QColor parsed(qstring_from_ak_string(*color));
-                if (parsed.isValid())
-                    row.color = parsed;
-            }
-            m_rows.append(AK::move(row));
-            if (!s_closed_sidebar_folders.contains(item.id))
-                add_rows(item.folder().children, depth + 1, item.id);
-            continue;
-        }
-
-        auto const& bookmark = item.bookmark();
-        row.title = qstring_from_ak_string(bookmark.title.value_or(bookmark.url.serialize()));
-        if (bookmark.favicon_hash.has_value()) {
-            if (auto png = store.favicon_png(*bookmark.favicon_hash); png.has_value())
-                row.icon = favicon_from_png(png->bytes(), 16);
-        }
-        m_rows.append(AK::move(row));
-    }
-}
-
-void SidebarFolders::refresh()
-{
-    auto previous_height = content_height();
-    m_rows.clear();
-
-    auto const* items = &Application::bookmark_store().root_items();
-    if (m_root_folder_id.has_value()) {
-        if (auto folder = Application::bookmark_store().find_item_by_id(*m_root_folder_id); folder.has_value() && folder->is_folder())
-            items = &folder->folder().children;
-    }
-    add_rows(*items, 0, m_root_folder_id);
-
-    m_hovered_row = -1;
-    m_pressed_row = -1;
-    if (content_height() != previous_height)
-        m_tab_bar.sidebar_folders_changed();
-    update();
-}
-
-int SidebarFolders::row_at(QPoint position) const
-{
-    if (position.x() < 0 || position.x() >= width() || position.y() < 0)
-        return -1;
-    auto row = position.y() / VERTICAL_TAB_HEIGHT;
-    return row < static_cast<int>(m_rows.size()) ? row : -1;
-}
-
-QString SidebarFolders::folder_at(QPoint global_position) const
-{
-    if (!isVisible())
-        return {};
-    auto row = row_at(mapFromGlobal(global_position));
-    if (row < 0 || !m_rows[row].is_folder)
-        return {};
-    return qstring_from_ak_string(m_rows[row].id);
-}
-
-void SidebarFolders::bookmarks_changed()
-{
-    refresh();
-    // The essentials follow their bookmarks once the store is done changing.
-    QTimer::singleShot(0, this, [this] {
-        if (auto* window = qobject_cast<BrowserWindow*>(this->window()))
-            window->sync_essentials();
-    });
-}
-
-void SidebarFolders::set_drop_folder(QString const& folder_id)
-{
-    if (m_drop_folder_id == folder_id)
-        return;
-    m_drop_folder_id = folder_id;
-    update();
-}
-
-void SidebarFolders::paintEvent(QPaintEvent*)
-{
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    auto palette = Theme::chrome_palette(*this);
-    auto const& chrome = Theme::chrome(*this);
-    auto* window = qobject_cast<BrowserWindow*>(this->window());
-    auto* current_tab = window ? window->current_tab() : nullptr;
-    auto folder_icon = create_chrome_icon(ChromeIcon::Folder, palette);
-    auto globe_icon = create_chrome_icon(ChromeIcon::Globe, palette);
-    auto title_font = ChromeStyle::chrome_title_font();
-    painter.setFont(title_font);
-    QFontMetrics metrics(title_font);
-
-    for (int index = 0; index < static_cast<int>(m_rows.size()); ++index) {
-        auto const& row = m_rows[index];
-        QRect row_rect { 0, index * VERTICAL_TAB_HEIGHT, width(), VERTICAL_TAB_HEIGHT };
-        auto shape = tab_card_shape_rect(QRectF(row_rect));
-        QPainterPath path;
-        path.addRoundedRect(shape, VERTICAL_TAB_RADIUS, VERTICAL_TAB_RADIUS);
-
-        auto* open_tab = !row.is_folder && window ? window->folder_entry_tab(row.id) : nullptr;
-        auto is_selected = open_tab && open_tab == current_tab;
-        auto is_drop_target = (row.is_folder && qstring_from_ak_string(row.id) == m_drop_folder_id) || (m_drop_spot.has_value() && m_drop_spot->into_row == index);
-        // The row being dragged stays faint in its place until it is dropped.
-        auto row_opacity = index == m_dragged_row ? 0.35 : 1.0;
-        painter.setOpacity(row_opacity);
-
-        if (is_selected) {
-            paint_selected_vertical_tab(painter, palette, shape, VERTICAL_TAB_RADIUS);
-        } else if (index == m_hovered_row || is_drop_target) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(vertical_tab_hover_surface(palette, 1.0));
-            painter.drawPath(path);
-        }
-        if (is_drop_target) {
-            painter.setPen(QPen(Theme::accent(), 1.5));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(path);
-        }
-
-        auto contents = shape.toAlignedRect().adjusted(VERTICAL_TAB_CONTENT_LEADING_INSET + (row.depth * SIDEBAR_FOLDER_INDENT), 0, -TAB_CONTENT_HORIZONTAL_INSET, 0);
-        QRect icon_rect { contents.left(), contents.top() + ((contents.height() - TAB_ICON_SIZE) / 2), TAB_ICON_SIZE, TAB_ICON_SIZE };
-        painter.setOpacity(row_opacity * (row.is_folder || open_tab ? 1.0 : 0.6));
-        // FlameBird: a folder's icon shows whether it is open, in the folder's own color when it has one.
-        auto& tabler = TablerIcons::the();
-        auto folder_icon_index = row.is_folder ? tabler.find(s_closed_sidebar_folders.contains(row.id) ? QStringLiteral("folder") : QStringLiteral("folder-open")) : Optional<size_t> {};
-        if (folder_icon_index.has_value()) {
-            auto color = row.color.value_or(chrome.text);
-            painter.drawPixmap(icon_rect, tabler.pixmap(*folder_icon_index, color, TAB_ICON_SIZE, devicePixelRatioF()));
-        } else {
-            auto const& icon = row.is_folder ? folder_icon : (row.icon.isNull() ? globe_icon : row.icon);
-            icon.paint(&painter, icon_rect);
-        }
-        painter.setOpacity(row_opacity);
-        contents.setLeft(icon_rect.right() + 1 + HORIZONTAL_TAB_CONTENT_GAP);
-
-        if (row.is_folder) {
-            // A chevron at the end tells whether the folder is open.
-            auto is_open = !s_closed_sidebar_folders.contains(row.id);
-            auto center = QPointF(contents.right() - (SIDEBAR_FOLDER_CHEVRON_SIZE / 2.0), contents.center().y() + 0.5);
-            auto half = SIDEBAR_FOLDER_CHEVRON_SIZE / 2.0;
-            QPainterPath chevron;
-            if (is_open) {
-                chevron.moveTo(center + QPointF(-half, -half / 2));
-                chevron.lineTo(center + QPointF(0, half / 2));
-                chevron.lineTo(center + QPointF(half, -half / 2));
-            } else {
-                chevron.moveTo(center + QPointF(-half / 2, -half));
-                chevron.lineTo(center + QPointF(half / 2, 0));
-                chevron.lineTo(center + QPointF(-half / 2, half));
-            }
-            painter.setPen(QPen(chrome.muted, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(chevron);
-            contents.setRight(contents.right() - SIDEBAR_FOLDER_CHEVRON_SIZE - HORIZONTAL_TAB_CONTENT_GAP);
-        }
-
-        // An open bookmark can be closed from its row, as a tab can.
-        if (open_tab && index == m_hovered_row && m_dragged_row < 0) {
-            auto close_rect = QRectF(contents.right() - 10, contents.center().y() - 5, 10, 10);
-            painter.setPen(QPen(chrome.muted, 1.5, Qt::SolidLine, Qt::RoundCap));
-            painter.drawLine(close_rect.topLeft(), close_rect.bottomRight());
-            painter.drawLine(close_rect.topRight(), close_rect.bottomLeft());
-            contents.setRight(contents.right() - 10 - HORIZONTAL_TAB_CONTENT_GAP);
-        }
-
-        // A bookmark whose page isn't open is muted, as a tab that waits to load.
-        painter.setPen(row.is_folder || open_tab ? chrome.text : chrome.muted);
-        painter.drawText(contents, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, metrics.elidedText(row.title, Qt::ElideRight, contents.width()));
-        painter.setOpacity(1.0);
-    }
-
-    if (m_drop_spot.has_value() && m_drop_spot->into_row < 0) {
-        auto left = TAB_CARD_SHAPE_HORIZONTAL_INSET + VERTICAL_TAB_CONTENT_LEADING_INSET + m_drop_spot->line_indent;
-        auto y = clamp(m_drop_spot->line_y, 1, height() - 1);
-        painter.setPen(QPen(Theme::accent(), 2, Qt::SolidLine, Qt::RoundCap));
-        painter.drawLine(QPointF(left, y), QPointF(width() - TAB_CARD_SHAPE_HORIZONTAL_INSET - 4, y));
-        painter.setBrush(Theme::accent());
-        painter.drawEllipse(QPointF(left, y), 2.5, 2.5);
-    }
-}
-
-Optional<size_t> SidebarFolders::index_in_parent(Row const& row) const
-{
-    auto& store = Application::bookmark_store();
-    Vector<BookmarkItem> const* siblings = &store.root_items();
-    if (row.parent_folder_id.has_value()) {
-        auto parent = store.find_item_by_id(*row.parent_folder_id);
-        if (!parent.has_value() || !parent->is_folder())
-            return {};
-        siblings = &parent->folder().children;
-    }
-    for (size_t index = 0; index < siblings->size(); ++index) {
-        if ((*siblings)[index].id == row.id)
-            return index;
-    }
-    return {};
-}
-
-// Whether the folder is the ancestor, or inside it, as the rows show it.
-bool SidebarFolders::is_inside(Optional<String> const& folder_id, String const& ancestor_id) const
-{
-    auto current = folder_id;
-    while (current.has_value()) {
-        if (*current == ancestor_id)
-            return true;
-        auto row = m_rows.find_if([&](auto const& candidate) { return candidate.id == *current; });
-        if (row == m_rows.end())
-            return false;
-        current = row->parent_folder_id;
-    }
-    return false;
-}
-
-Optional<SidebarFolders::DropSpot> SidebarFolders::drop_spot_at(QPoint position) const
-{
-    if (m_dragged_row < 0 || m_rows.is_empty())
-        return {};
-    auto const& dragged = m_rows[m_dragged_row];
-    auto row_count = static_cast<int>(m_rows.size());
-    auto row_index = clamp(position.y() / VERTICAL_TAB_HEIGHT, 0, row_count - 1);
-    if (position.y() < 0)
-        row_index = 0;
-    auto const& row = m_rows[row_index];
-    auto row_top = row_index * VERTICAL_TAB_HEIGHT;
-    auto offset = position.y() - row_top;
-
-    DropSpot spot;
-    if (row.is_folder && row_index != m_dragged_row && offset >= VERTICAL_TAB_HEIGHT / 4 && offset < (VERTICAL_TAB_HEIGHT * 3) / 4 && position.y() >= 0) {
-        // Into the folder, at its end.
-        auto folder = Application::bookmark_store().find_item_by_id(row.id);
-        spot.folder_id = row.id;
-        spot.index = folder.has_value() && folder->is_folder() ? folder->folder().children.size() : 0;
-        spot.into_row = row_index;
-    } else if (offset < VERTICAL_TAB_HEIGHT / 2 || position.y() < 0) {
-        auto index = index_in_parent(row);
-        if (!index.has_value())
-            return {};
-        spot.folder_id = row.parent_folder_id;
-        spot.index = *index;
-        spot.line_y = row_top;
-        spot.line_indent = row.depth * SIDEBAR_FOLDER_INDENT;
-    } else if (row.is_folder && !s_closed_sidebar_folders.contains(row.id) && row_index != m_dragged_row) {
-        // Below an open folder's row is its first place.
-        spot.folder_id = row.id;
-        spot.index = 0;
-        spot.line_y = row_top + VERTICAL_TAB_HEIGHT;
-        spot.line_indent = (row.depth + 1) * SIDEBAR_FOLDER_INDENT;
-    } else {
-        auto index = index_in_parent(row);
-        if (!index.has_value())
-            return {};
-        spot.folder_id = row.parent_folder_id;
-        spot.index = *index + 1;
-        spot.line_y = row_top + VERTICAL_TAB_HEIGHT;
-        spot.line_indent = row.depth * SIDEBAR_FOLDER_INDENT;
-    }
-
-    // A folder can't go inside itself.
-    if (dragged.is_folder && is_inside(spot.folder_id, dragged.id))
-        return {};
-    return spot;
-}
-
-void SidebarFolders::finish_drag(bool drop)
-{
-    auto dragged_row = m_dragged_row;
-    auto spot = m_drop_spot;
-    m_dragged_row = -1;
-    m_drop_spot = {};
-    m_pressed_row = -1;
-    unsetCursor();
-    update();
-    if (!drop || dragged_row < 0 || !spot.has_value() || dragged_row >= static_cast<int>(m_rows.size()))
-        return;
-
-    auto const& dragged = m_rows[dragged_row];
-    // A drop where it already is changes nothing.
-    if (dragged.parent_folder_id == spot->folder_id) {
-        if (auto current = index_in_parent(dragged); current.has_value() && (spot->index == *current || spot->index == *current + 1))
-            return;
-    }
-    auto id = dragged.id;
-    auto folder_id = spot->folder_id;
-    if (folder_id.has_value()) {
-        s_closed_sidebar_folders.remove(*folder_id);
-        Application::bookmark_store().move_item(id, *folder_id, spot->index);
-    } else {
-        Application::bookmark_store().move_item(id, {}, spot->index);
-    }
-}
-
-void SidebarFolders::mousePressEvent(QMouseEvent* event)
-{
-    m_pressed_row = event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton ? row_at(event->pos()) : -1;
-    m_press_position = event->pos();
-    event->accept();
-}
-
-void SidebarFolders::mouseReleaseEvent(QMouseEvent* event)
-{
-    if (m_dragged_row >= 0) {
-        finish_drag(event->button() == Qt::LeftButton);
-        return;
-    }
-    auto row_index = row_at(event->pos());
-    auto pressed = m_pressed_row;
-    m_pressed_row = -1;
-    if (row_index < 0 || row_index != pressed)
-        return;
-
-    auto row = m_rows[row_index];
-    // The middle button closes the open tab of a bookmark, as it closes a tab.
-    if (event->button() == Qt::MiddleButton) {
-        if (auto* window = qobject_cast<BrowserWindow*>(this->window()); window && !row.is_folder && window->folder_entry_tab(row.id))
-            window->close_folder_entry(row.id);
-        return;
-    }
-    if (event->button() != Qt::LeftButton)
-        return;
-
-    if (row.is_folder) {
-        if (!s_closed_sidebar_folders.remove(row.id))
-            s_closed_sidebar_folders.set(row.id);
-        refresh();
-        return;
-    }
-    if (auto* window = qobject_cast<BrowserWindow*>(this->window())) {
-        // The cross at the end of an open bookmark's row closes its tab.
-        auto close_zone_left = width() - TAB_CARD_SHAPE_HORIZONTAL_INSET - TAB_CONTENT_HORIZONTAL_INSET - 14;
-        if (window->folder_entry_tab(row.id) && event->pos().x() >= close_zone_left)
-            window->close_folder_entry(row.id);
-        else
-            window->open_folder_entry(row.id);
-    }
-    update();
-}
-
-void SidebarFolders::mouseMoveEvent(QMouseEvent* event)
-{
-    if (m_dragged_row < 0 && m_pressed_row >= 0 && event->buttons().testFlag(Qt::LeftButton)
-        && (event->pos() - m_press_position).manhattanLength() >= QApplication::startDragDistance()) {
-        m_dragged_row = m_pressed_row;
-        setCursor(Qt::DragMoveCursor);
-    }
-    if (m_dragged_row >= 0) {
-        m_drop_spot = drop_spot_at(event->pos());
-        update();
-        return;
-    }
-
-    auto row = row_at(event->pos());
-    if (row != m_hovered_row) {
-        m_hovered_row = row;
-        update();
-    }
-    if (row >= 0)
-        setToolTip(m_rows[row].title);
-}
-
-void SidebarFolders::leaveEvent(QEvent*)
-{
-    m_hovered_row = -1;
-    update();
-}
-
-void SidebarFolders::contextMenuEvent(QContextMenuEvent* event)
-{
-    auto row_index = row_at(event->pos());
-    if (row_index < 0) {
-        if (auto* window = qobject_cast<BrowserWindow*>(this->window()))
-            window->show_sidebar_context_menu(event->globalPos());
-        return;
-    }
-    auto const& row = m_rows[row_index];
-    auto item = Application::bookmark_store().find_item_by_id(row.id);
-    if (!item.has_value())
-        return;
-    auto type = row.is_folder ? Bookmarks::ContextMenuType::Folder : Bookmarks::ContextMenuType::Bookmark;
-    auto target_folder_id = row.is_folder ? Optional<String> { row.id } : row.parent_folder_id;
-    auto& menu = Application::bookmarks().create_context_menu(*this, type, row.id, target_folder_id, row.parent_folder_id);
-    menu.setAttribute(Qt::WA_DeleteOnClose);
-
-    // FlameBird: a bookmark at the top of the space's folders is a pinned tab, which can turn back into a plain tab.
-    if (!row.is_folder && row.depth == 0) {
-        auto* first = menu.actions().value(0);
-        auto* unpin = new QAction("Unpin Tab", &menu);
-        QPointer<BrowserWindow> window = qobject_cast<BrowserWindow*>(this->window());
-        auto bookmark_id = row.id;
-        QObject::connect(unpin, &QAction::triggered, this, [window, bookmark_id] {
-            if (window)
-                window->unpin_folder_entry(bookmark_id);
-        });
-        menu.insertAction(first, unpin);
-        menu.insertSeparator(first);
-    }
-
-    // FlameBird: a folder can take a color of its own, which its icon shows.
-    if (row.is_folder) {
-        auto* color_menu = new QMenu("Color", &menu);
-        auto folder_id = row.id;
-        auto swatch = [this](QColor const& color) {
-            auto ratio = devicePixelRatioF();
-            QPixmap pixmap(QSize(14, 14) * ratio);
-            pixmap.setDevicePixelRatio(ratio);
-            pixmap.fill(Qt::transparent);
-            QPainter swatch_painter(&pixmap);
-            swatch_painter.setRenderHint(QPainter::Antialiasing);
-            if (color.isValid()) {
-                swatch_painter.setPen(Qt::NoPen);
-                swatch_painter.setBrush(color);
-            } else {
-                swatch_painter.setPen(QPen(Theme::chrome(*this).muted, 1.2));
-                swatch_painter.setBrush(Qt::NoBrush);
-            }
-            swatch_painter.drawEllipse(QRectF(1, 1, 12, 12));
-            return QIcon(pixmap);
-        };
-        auto current = row.color;
-        auto* none = color_menu->addAction(swatch({}), "None");
-        none->setCheckable(true);
-        none->setChecked(!current.has_value());
-        QObject::connect(none, &QAction::triggered, this, [folder_id] { Application::bookmark_store().set_folder_color(folder_id, {}); });
-        color_menu->addSeparator();
-        static constexpr Array presets {
-            std::pair { "Red", 0xef4444 }, std::pair { "Orange", 0xf97316 }, std::pair { "Yellow", 0xeab308 },
-            std::pair { "Green", 0x22c55e }, std::pair { "Teal", 0x14b8a6 }, std::pair { "Blue", 0x3b82f6 },
-            std::pair { "Purple", 0xa855f7 }, std::pair { "Pink", 0xec4899 },
-        };
-        for (auto const& [name, rgb] : presets) {
-            QColor color = QColor::fromRgb(static_cast<QRgb>(rgb));
-            auto* action = color_menu->addAction(swatch(color), name);
-            action->setCheckable(true);
-            action->setChecked(current.has_value() && current->rgb() == color.rgb());
-            QObject::connect(action, &QAction::triggered, this, [folder_id, color] {
-                Application::bookmark_store().set_folder_color(folder_id, ak_string_from_qstring(color.name(QColor::HexRgb)));
-            });
-        }
-        color_menu->addSeparator();
-        auto* custom = color_menu->addAction("Custom…");
-        QPointer<SidebarFolders> self = this;
-        QObject::connect(custom, &QAction::triggered, this, [self, folder_id, current] {
-            if (!self)
-                return;
-            auto color = QColorDialog::getColor(current.value_or(Theme::accent()), self, "Folder color");
-            if (color.isValid())
-                Application::bookmark_store().set_folder_color(folder_id, ak_string_from_qstring(color.name(QColor::HexRgb)));
-        });
-        auto* first = menu.actions().value(0);
-        menu.insertMenu(first, color_menu);
-        menu.insertSeparator(first);
-    }
-    menu.popup(event->globalPos());
-}
-
-}
-
-namespace Ladybird {
-
-// FlameBird: the whole sidebar as one space leaves and the next comes in. The two lie side by side and slide together,
-// like pages, so that the sidebar's colors, essentials, folders and tabs all go with their space.
-class SpaceSlide final : public QWidget {
-public:
-    SpaceSlide(QWidget& parent, QPixmap old_contents)
-        : QWidget(&parent)
-        , m_old_contents(AK::move(old_contents))
-    {
-        setAttribute(Qt::WA_TransparentForMouseEvents);
-        setGeometry(parent.rect());
-    }
-
-    void set_new_contents(QPixmap new_contents, int direction)
-    {
-        m_new_contents = AK::move(new_contents);
-        m_direction = direction >= 0 ? 1 : -1;
-    }
-
-    void set_progress(qreal progress)
-    {
-        m_progress = progress;
-        update();
-    }
-
-private:
-    // FlameBird: the spaces slide as separate pages, with a gap between them in which the window shows.
-    static constexpr int PAGE_GAP = 16;
-    static constexpr qreal PAGE_RADIUS = 12;
-    static constexpr int PAGE_SHADOW_RINGS = 7;
-    static constexpr int PAGE_SHADOW_ALPHA = 46;
-
-    virtual void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setClipRect(rect());
-        if (m_new_contents.isNull()) {
-            painter.drawPixmap(QPointF(0, 0), m_old_contents);
-            return;
-        }
-        auto window = parentWidget() ? parentWidget()->palette().color(QPalette::Window) : palette().color(QPalette::Window);
-        painter.fillRect(rect(), window.lightness() < 128 ? window.darker(140) : window.darker(112));
-
-        // Each page rounds its corners while it moves, and the gap is as wide at every moment of the slide.
-        auto travel = width() + PAGE_GAP;
-        auto offset = travel * m_progress;
-        auto rounding = PAGE_RADIUS * min(1.0, 4 * min(m_progress, 1.0 - m_progress));
-        auto draw_page = [&](QPixmap const& page, qreal x, qreal opacity) {
-            // FlameBird: each page casts a soft shadow into the gap, so that the spaces read as cards.
-            auto shadow_strength = min(1.0, 4 * min(m_progress, 1.0 - m_progress));
-            if (shadow_strength > 0) {
-                painter.save();
-                painter.setPen(Qt::NoPen);
-                for (int ring = PAGE_SHADOW_RINGS; ring >= 1; --ring) {
-                    auto alpha = qRound((PAGE_SHADOW_ALPHA * shadow_strength * opacity) / ring);
-                    painter.setBrush(QColor(0, 0, 0, alpha));
-                    QRectF ring_rect(x - ring, -ring + 2, width() + (2 * ring), height() + (2 * ring));
-                    painter.drawRoundedRect(ring_rect, rounding + ring, rounding + ring);
-                }
-                painter.restore();
-            }
-            QPainterPath clip;
-            clip.addRoundedRect(QRectF(x, 0, width(), height()), rounding, rounding);
-            painter.save();
-            painter.setClipPath(clip, Qt::IntersectClip);
-            painter.setOpacity(opacity);
-            painter.drawPixmap(QPointF(x, 0), page);
-            painter.restore();
-        };
-        // The leaving space dims a little as it goes, so that the coming one reads as in front.
-        draw_page(m_old_contents, -m_direction * offset, 1.0 - (0.35 * m_progress));
-        draw_page(m_new_contents, m_direction * (travel - offset), 1.0);
-    }
-
-    QPixmap m_old_contents;
-    QPixmap m_new_contents;
-    int m_direction { 1 };
-    qreal m_progress { 0 };
-};
-
-QWidget* TabWidget::space_change_target() const
-{
-    if (m_tab_bar->tab_layout() != TabLayout::Horizontal)
-        return m_vertical_tab_bar_column->isVisible() ? m_vertical_tab_bar_column : nullptr;
-    return m_tab_bar_row->isVisible() ? m_tab_bar_row : nullptr;
-}
-
-Vector<QWidget*> TabWidget::space_change_targets() const
-{
-    Vector<QWidget*> targets;
-    if (auto* target = space_change_target())
-        targets.append(target);
-    // The toolbar and bookmarks bar show the space's current tab too, so they go with it unless the sidebar holds them.
-    auto add = [&](QWidget* widget) {
-        if (!widget || !widget->isVisible() || widget->width() <= 0 || widget->height() <= 0)
-            return;
-        for (auto* target : targets) {
-            if (target == widget || target->isAncestorOf(widget))
-                return;
-        }
-        targets.append(widget);
-    };
-    add(m_toolbar);
-    add(m_bookmarks_bar);
-    return targets;
-}
-
-// FlameBird: a picture of a part of the chrome as it shows. The address field's panel floats over the window rather
-// than inside it, so it is pictured into the part it lies over, and slides with it.
-QPixmap TabWidget::picture_for_space_change(QWidget& target) const
-{
-    auto picture = target.grab();
-    auto* panel = m_toolbar->field_panel();
-    if (!panel || !panel->isVisible() || panel->size().isEmpty() || panel->parentWidget() == nullptr)
-        return picture;
-    auto panel_rect = QRect(panel->parentWidget()->mapTo(&target, panel->pos()), panel->size());
-    if (!panel_rect.intersects(target.rect()))
-        return picture;
-    // NB: grab() would fill the panel with the window's background first, which shows as a dark box where the panel
-    //     is see-through. Only what the panel and the field paint is pictured.
-    auto device_pixel_ratio = picture.devicePixelRatio();
-    QPixmap panel_picture(panel->size() * device_pixel_ratio);
-    panel_picture.setDevicePixelRatio(device_pixel_ratio);
-    panel_picture.fill(Qt::transparent);
-    panel->render(&panel_picture, QPoint(), QRegion(), QWidget::DrawChildren);
-    QPainter painter(&picture);
-    painter.drawPixmap(panel_rect.topLeft(), panel_picture);
-    return picture;
-}
-
-void TabWidget::begin_space_change()
-{
-    for (auto& slide : m_space_slides) {
-        if (slide)
-            slide->deleteLater();
-    }
-    m_space_slides.clear();
-    m_toolbar->set_field_panel_held(false);
-    if (SystemAppearance::prefers_reduced_motion())
-        return;
-    // The old space stays pictured over each part of the chrome while its tabs are swapped for the new space's.
-    for (auto* target : space_change_targets()) {
-        auto* slide = new SpaceSlide(*target, picture_for_space_change(*target));
-        slide->show();
-        slide->raise();
-        m_space_slides.append(slide);
-    }
-    // NB: The address field's panel stays shown above the slides until the new space is pictured with it, so that it
-    //     never blinks out while the space changes. Then it is hidden, and its pictures slide in its place.
-}
-
-void TabWidget::animate_space_change(int direction)
-{
-    if (m_space_slides.is_empty()) {
-        m_toolbar->set_field_panel_held(false);
-        return;
-    }
-    auto slides = m_space_slides;
-
-    // The new space is pictured once its tabs have been laid out.
-    QTimer::singleShot(0, this, [this, slides = AK::move(slides), direction] {
-        Vector<QPointer<SpaceSlide>> live_slides;
-        for (auto const& pointer : slides) {
-            auto* slide = static_cast<SpaceSlide*>(pointer.data());
-            if (!slide || !m_space_slides.contains_slow(pointer))
-                continue;
-            auto* target = slide->parentWidget();
-            // A part that is gone now, or moved into the sidebar, has nothing to slide to.
-            if (!space_change_targets().contains_slow(target)) {
-                slide->deleteLater();
-                continue;
-            }
-            slide->hide();
-            auto new_contents = picture_for_space_change(*target);
-            slide->setGeometry(target->rect());
-            slide->set_new_contents(AK::move(new_contents), direction);
-            slide->show();
-            slide->raise();
-            live_slides.append(slide);
-        }
-        if (live_slides.is_empty()) {
-            m_toolbar->set_field_panel_held(false);
-            return;
-        }
-        m_toolbar->set_field_panel_held(true);
-
-        // All the parts slide together, on one animation, and the address field comes back once they are done.
-        auto* animation = new QVariantAnimation(live_slides.first().data());
-        animation->setDuration(380);
-        animation->setEasingCurve(Motion::enter_easing());
-        animation->setStartValue(0.0);
-        animation->setEndValue(1.0);
-        connect(animation, &QVariantAnimation::valueChanged, animation, [live_slides](QVariant const& value) {
-            for (auto const& slide : live_slides) {
-                if (slide)
-                    slide->set_progress(value.toReal());
-            }
-        });
-        QPointer<TabWidget> self = this;
-        connect(animation, &QVariantAnimation::finished, animation, [self, live_slides] {
-            for (auto const& slide : live_slides) {
-                if (slide)
-                    slide->deleteLater();
-            }
-            if (self)
-                self->m_toolbar->set_field_panel_held(false);
-        });
-        animation->start();
-    });
-}
+// FlameBird: what FlameBird's own files share of the tabs' drawing (see FlameBird/TabBarInternals.h).
+namespace Ladybird::FlameBird::TabBarInternals {
+
+int const TAB_DRAG_IMAGE_MARGIN = Ladybird::TAB_DRAG_IMAGE_MARGIN;
+int const VERTICAL_TAB_HEIGHT = Ladybird::VERTICAL_TAB_HEIGHT;
+qreal const VERTICAL_TAB_RADIUS = Ladybird::VERTICAL_TAB_RADIUS;
+int const VERTICAL_TAB_CONTENT_LEADING_INSET = Ladybird::VERTICAL_TAB_CONTENT_LEADING_INSET;
+int const VERTICAL_TAB_BAR_END_ROOM = Ladybird::VERTICAL_TAB_BAR_END_ROOM;
+int const TAB_CARD_SHAPE_HORIZONTAL_INSET = Ladybird::TAB_CARD_SHAPE_HORIZONTAL_INSET;
+int const TAB_CONTENT_HORIZONTAL_INSET = Ladybird::TAB_CONTENT_HORIZONTAL_INSET;
+int const HORIZONTAL_TAB_CONTENT_GAP = Ladybird::HORIZONTAL_TAB_CONTENT_GAP;
+int const SIDEBAR_TOGGLE_MINIMUM_GAP = Ladybird::SIDEBAR_TOGGLE_MINIMUM_GAP;
+int const SIDEBAR_TOGGLE_PAGE_SIDE_MARGIN = Ladybird::SIDEBAR_TOGGLE_PAGE_SIDE_MARGIN;
+
+QRectF tab_card_shape_rect(QRectF const& rect) { return Ladybird::tab_card_shape_rect(rect); }
+QColor vertical_tab_hover_surface(QPalette const& palette, qreal hover_progress) { return Ladybird::vertical_tab_hover_surface(palette, hover_progress); }
+void paint_selected_vertical_tab(QPainter& painter, QPalette const& palette, QRectF const& shape_rect, qreal radius) { Ladybird::paint_selected_vertical_tab(painter, palette, shape_rect, radius); }
+int vertical_tabs_side_margin(bool expanded) { return Ladybird::vertical_tabs_side_margin(expanded); }
 
 }

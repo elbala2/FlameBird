@@ -61,7 +61,7 @@ El estado de cada idea y lo que falta está en [FlameBirdPlan.md](FlameBirdPlan.
   (descargas, nueva pestaña, marcadores, historial, todas las pestañas, buscar pestañas, reabrir pestaña cerrada, nueva
   ventana, ventana privada, ajustes y personalizar). Se arrastran al pie para añadirlos, dentro del pie para ordenarlos
   y fuera para quitarlos; un clic en uno disponible lo añade al final. Se guarda en `tabs.sidebarButtons`
-  (`UI/Qt/SidebarButtons.h`).
+  (`UI/Qt/FlameBird/SidebarButtons.h`).
 - No hay botón de «Send feedback».
 - Los separadores del lateral eligen una línea clara u oscura según el color del espacio que tienen debajo.
 
@@ -86,17 +86,18 @@ El estado de cada idea y lo que falta está en [FlameBirdPlan.md](FlameBirdPlan.
 
 ## Dónde está cada cosa
 
-- `UI/Qt/TabBar.cpp`, `TabBar.h`: el lateral (`TabWidget`), el ocultado automático, las carpetas
-  (`SidebarFolders`), el selector de espacios y el centro multimedia (`update_media_center`, `SidebarPipFrame`).
-- `UI/Qt/BrowserWindow.cpp`: espacios (`switch_to_space`, aparcado de pestañas), sincronización de Essentials
-  (`sync_essentials`) y pestañas archivadas en carpetas.
-- `UI/Qt/SpaceStore.*`, `SpaceTheme.h`: los espacios y sus colores, en `Spaces.json`.
-- `UI/Qt/SpaceColorPicker.*`: el selector de colores de un espacio.
-- `UI/Qt/EssentialsStore.*`: la página con la que se fijó cada Essential, en `Essentials.json`.
-- `UI/Qt/CommandBar.*`, `UI/Qt/CustomizeSidebar.*`: barra de comandos y panel de personalizar.
-- `UI/Qt/PictureInPictureWindow.cpp`: `SidebarPictureInPicture`, la imagen en imagen dentro del lateral.
-- `UI/Qt/Application.cpp`: elige entre vídeo en el lateral o ventana, y guarda el estado de Media Session para el panel.
-- `Libraries/LibWebView/Settings.*` y `Base/res/ladybird/about-pages/settings/tabs.js`: los ajustes nuevos.
+- `UI/Qt/FlameBird/`: todo el código de la interfaz de FlameBird, separado de Ladybird. Ver
+  [docs/interfaz-flamebird.md](../docs/interfaz-flamebird.md) para qué hace cada fichero y cómo se engancha a los de
+  Ladybird.
+- `UI/Qt/FlameBird/TabWidget*.cpp`, `TabBar*.cpp`: el lateral, el ocultado automático, las carpetas, los espacios,
+  la vista dividida y el centro multimedia.
+- `UI/Qt/FlameBird/BrowserWindow*.cpp`: espacios (`switch_to_space`, aparcado de pestañas), sincronización de
+  Essentials (`sync_essentials`) y pestañas archivadas en carpetas.
+- `UI/Qt/FlameBird/SpaceStore.*`, `SpaceTheme.h`: los espacios y sus colores, en `Spaces.json`.
+- `UI/Qt/FlameBird/EssentialsStore.*`: la página con la que se fijó cada Essential, en `Essentials.json`.
+- `UI/Qt/FlameBird/CommandBar.*`, `CustomizeSidebar.*`: barra de comandos y panel de personalizar.
+- `UI/Qt/FlameBird/SidebarPictureInPicture.*`: la imagen en imagen dentro del lateral.
+- `Libraries/LibWebView/Settings.*`, `Libraries/LibWebView/FlameBird/TabSettings.cpp` y `Base/res/ladybird/about-pages/settings/tabs.js`: los ajustes nuevos.
 
 Los archivos de datos (`Spaces.json`, `Essentials.json`, `Bookmarks.json`) van en la carpeta de configuración del
 perfil, junto a los ajustes.

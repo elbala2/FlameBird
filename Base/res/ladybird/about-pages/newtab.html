@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
     <head>
         <meta charset="UTF-8" />
         <title>New Tab</title>
@@ -9,6 +9,58 @@
             html {
                 color-scheme: light dark;
             }
+            body {
+                min-height: 100vh;
+                max-width: none;
+                margin: 0;
+                padding: 0;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 20px;
+                user-select: none;
+            }
+            .logomark {
+                width: 72px;
+                height: 70px;
+                opacity: 0.9;
+            }
+            h1 {
+                margin: 0;
+                font-size: 28px;
+                font-weight: 600;
+            }
+            p {
+                margin: 0;
+                opacity: 0.6;
+                font-size: 15px;
+            }
         </style>
     </head>
+    <body>
+        <svg
+            class="logomark"
+            viewBox="4 6 120 116"
+            fill="none"
+            stroke="url(#flamebird-flame)"
+            stroke-width="5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+        >
+            <defs><linearGradient id="flamebird-flame" x1="64" y1="120" x2="64" y2="8" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#d70022"/><stop offset="0.5" stop-color="#ff4f1f"/><stop offset="1" stop-color="#ffb000"/></linearGradient></defs>
+            <path d="M58 64 C 42 76 20 78 13 60 C 6 40 22 16 48 12" />
+            <path d="M70 64 C 86 76 108 78 115 60 C 122 40 106 16 80 12" />
+            <path d="M58 56 C 46 64 30 64 26 52 C 22 40 30 30 42 27" />
+            <path d="M70 56 C 82 64 98 64 102 52 C 106 40 98 30 86 27" />
+            <path d="M64 88 C 56 80 56 66 62 54 C 64 48 62 40 64 34" />
+            <path d="M64 34 C 66 28 72 26 76 30 L 82 32" />
+            <path d="M64 88 C 56 104 38 110 24 98" />
+            <path d="M64 88 C 72 104 90 110 104 98" />
+            <path d="M64 88 C 60 98 68 104 64 116" />
+        </svg>
+        <h1>Bienvenido a FlameBird</h1>
+        <p>Abre una pestaña o escribe una dirección para empezar.</p>
+    </body>
 </html>

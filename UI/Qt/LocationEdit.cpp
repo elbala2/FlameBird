@@ -809,6 +809,7 @@ bool LocationEdit::eventFilter(QObject* watched, QEvent* event)
 //     field's hover look follows this property instead.
 void LocationEdit::set_field_hovered(bool hovered)
 {
+    hovered = hovered || underMouse(); // FlameBird: the field keeps its hover look over its own buttons.
     if (property("fieldHovered").toBool() == hovered)
         return;
     setProperty("fieldHovered", hovered);

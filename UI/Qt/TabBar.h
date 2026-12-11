@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <AK/OwnPtr.h>
 #include <AK/Array.h>
 #include <AK/Function.h>
 #include <AK/HashMap.h>
@@ -90,6 +91,51 @@ enum class TabLayout : u8 {
 class TabBar final : public QTabBar {
     Q_OBJECT
 
+    // FlameBird: the essentials' grid and the space's folders (see UI/Qt/FlameBird).
+public:
+    // How the essentials' grid is laid out (see WebView::TabSettings).
+    struct EssentialsLayout {
+        int max_columns { 4 };
+        bool fill_width { true };
+        bool centered { false };
+        int tile_height { 31 };
+        bool operator==(EssentialsLayout const&) const = default;
+    };
+    void set_essentials_layout(EssentialsLayout);
+    // Whether the space's folders show under the essentials.
+    void set_shows_sidebar_folders(bool);
+    // The space's bookmark folders sit between the essentials and the tabs, and look like tabs themselves.
+    SidebarFolders& sidebar_folders() const { return *m_sidebar_folders; }
+    void sidebar_folders_changed();
+
+private:
+    EssentialsLayout m_essentials_layout;
+    bool m_shows_sidebar_folders { true };
+    int sidebar_folders_height() const;
+    int hidden_tail_count() const;
+    bool has_unpinned_shown_tabs() const { return count() - pinned_tab_count() - hidden_tail_count() > 0; }
+    bool is_hidden_tab(int index) const;
+    // FlameBird: The tabs of a split show in a box of their own in the expanded sidebar. Only the first of them takes
+    // the box's height, with the room around it; the others take none.
+    int split_height_of(int index) const;
+    int unpinned_height_before(int index) const;
+    QRect split_box_rect(int index) const;
+    void update_sidebar_folders_geometry();
+    SidebarFolders* m_sidebar_folders { nullptr };
+    void execute_tab_context_menu(Tab&, QPoint global_position);
+    // A tab dragged along the strip can be dropped on a folder of the sidebar, or on either half of the page to split.
+    bool drag_over_flamebird_targets(Tab& dragged, QPoint position);
+    bool drop_on_flamebird_targets(Tab& dragged, QPoint global_position);
+    void end_flamebird_drag_targets();
+    // A tab dragged onto a part of a split's box in the sidebar splits that part, as one dragged onto the page does.
+    bool update_split_box_drop(Tab& dragged, QPoint position);
+    void clear_split_box_drop();
+    QRect split_box_drop_highlight() const;
+    QPointer<Tab> m_split_box_drop_target;
+    u8 m_split_box_drop_edge { 0 };
+
+    // End of FlameBird.
+
 public:
     AK_ALLOC_WITH_KMALLOC;
 
@@ -105,17 +151,6 @@ public:
     // While collapsed vertical tabs only peek open on hover, the pinned tabs keep their rows, one tab each, rather than
     // forming the grid, so no tab moves out from under the pointer.
     void set_pinned_tabs_in_rows(bool);
-    // FlameBird: how the essentials' grid is laid out (see WebView::TabSettings).
-    struct EssentialsLayout {
-        int max_columns { 4 };
-        bool fill_width { true };
-        bool centered { false };
-        int tile_height { 31 };
-        bool operator==(EssentialsLayout const&) const = default;
-    };
-    void set_essentials_layout(EssentialsLayout);
-    // FlameBird: whether the space's folders show under the essentials.
-    void set_shows_sidebar_folders(bool);
     void set_vertical_tabs_position(WebView::VerticalTabsPosition);
     void refresh_tab_layout();
     void did_replace_tab(Tab const& old_tab, Tab& new_tab);
@@ -124,10 +159,6 @@ public:
     void lock_tab_widths();
     void recreate_icons();
     int pinned_tab_count() const;
-
-    // FlameBird: the space's bookmark folders sit between the essentials and the tabs, and look like tabs themselves.
-    SidebarFolders& sidebar_folders() const { return *m_sidebar_folders; }
-    void sidebar_folders_changed();
 
     TabBarButton* tab_close_button(int index) const;
     void set_tab_close_button(int index, TabBarButton*);
@@ -277,8 +308,6 @@ private:
 
     TabLayout m_tab_layout { TabLayout::Horizontal };
     bool m_pinned_tabs_in_rows { false };
-    EssentialsLayout m_essentials_layout;
-    bool m_shows_sidebar_folders { true };
     WebView::VerticalTabsPosition m_vertical_tabs_position { WebView::VerticalTabsPosition::Left };
     int m_available_width { 0 };
     // NB: While locked, the unpinned tabs keep the share of the strip that they had (see horizontal_tab_share()).
@@ -340,84 +369,241 @@ private:
     // Where the card a dragged tab is drawn as sits in the tab.
     QPoint m_tab_drag_card_offset;
     QObject* m_strip_drag_cancellation_filter { nullptr };
-
-    int sidebar_folders_height() const;
-    int hidden_tail_count() const;
-    bool has_unpinned_shown_tabs() const { return count() - pinned_tab_count() - hidden_tail_count() > 0; }
-    bool is_hidden_tab(int index) const;
-    void update_sidebar_folders_geometry();
-    SidebarFolders* m_sidebar_folders { nullptr };
-};
-
-// FlameBird: the current space's bookmark folders, in the sidebar between the essentials and the tabs. Folders open and
-// close in place, and their bookmarks are drawn as tabs: plain while their page is open, muted while it is not.
-class SidebarFolders final
-    : public QWidget
-    , public BookmarkStoreObserver {
-public:
-    AK_ALLOC_WITH_KMALLOC;
-
-    explicit SidebarFolders(TabBar&);
-
-    int content_height() const;
-    void set_root_folder(Optional<String> folder_id, Vector<String> space_folder_ids);
-    Optional<String> const& root_folder_id() const { return m_root_folder_id; }
-    void refresh();
-    // The id of the folder whose row is at the point, where a dragged tab would be filed.
-    QString folder_at(QPoint global_position) const;
-    void set_drop_folder(QString const& folder_id);
-
-    virtual void bookmarks_changed() override;
-
-private:
-    struct Row {
-        String id;
-        bool is_folder { false };
-        int depth { 0 };
-        QString title;
-        QIcon icon;
-        Optional<String> parent_folder_id;
-        // FlameBird: a folder's own color, which its icon takes.
-        Optional<QColor> color;
-    };
-    void add_rows(Vector<BookmarkItem> const&, int depth, Optional<String> parent_folder_id);
-    int row_at(QPoint) const;
-
-    virtual void paintEvent(QPaintEvent*) override;
-    virtual void mousePressEvent(QMouseEvent*) override;
-    virtual void mouseReleaseEvent(QMouseEvent*) override;
-    virtual void mouseMoveEvent(QMouseEvent*) override;
-    virtual void leaveEvent(QEvent*) override;
-    virtual void contextMenuEvent(QContextMenuEvent*) override;
-
-    // A bookmark or folder dragged within the list goes where it is dropped: into a folder, or between two rows.
-    struct DropSpot {
-        Optional<String> folder_id;
-        size_t index { 0 };
-        // The folder row it would go into, or else where the line between rows is drawn.
-        int into_row { -1 };
-        int line_y { 0 };
-        int line_indent { 0 };
-    };
-    Optional<DropSpot> drop_spot_at(QPoint) const;
-    Optional<size_t> index_in_parent(Row const&) const;
-    bool is_inside(Optional<String> const& folder_id, String const& ancestor_id) const;
-    void finish_drag(bool drop);
-
-    TabBar& m_tab_bar;
-    Vector<Row> m_rows;
-    QPoint m_press_position;
-    int m_dragged_row { -1 };
-    Optional<DropSpot> m_drop_spot;
-    Optional<String> m_root_folder_id;
-    Vector<String> m_space_folder_ids;
-    int m_hovered_row { -1 };
-    int m_pressed_row { -1 };
-    QString m_drop_folder_id;
 };
 
 class TabWidget final : public QWidget {
     Q_OBJECT
+
+    // FlameBird: the sidebar's spaces, folders, split view, media center and auto-hiding (see UI/Qt/FlameBird).
+public:
+    // Up to four tabs can be split: while any of them is selected, all show together, each in a part of the page that
+    // can be split again, side by side or one over the other. The selected one is the one the toolbar works on.
+    enum class SplitEdge : u8 {
+        Left,
+        Right,
+        Top,
+        Bottom,
+    };
+    static constexpr size_t MAX_SPLIT_TABS = 4;
+    void split_tabs(Tab& left, Tab& right);
+    // Splits the part of the page that the target shows, and puts the added tab at the given edge of it.
+    bool add_to_split(Tab& target, Tab& added, SplitEdge);
+    // Gives the added tab a whole side of the split, as wide as the others together: the rest keeps the middle.
+    bool add_to_split_group_edge(Tab& added, SplitEdge);
+    void unsplit_tab(Tab&);
+    bool is_split(Tab const&) const;
+    bool can_add_to_split(Tab const& target) const;
+    // The other tabs shown with this one.
+    Vector<Tab*> split_companions(Tab const&) const;
+    // The splits are kept in the profile, by the tabs' ids in the session, so that they come back with their tabs.
+    void schedule_split_views_persist();
+    auto const& split_groups() const { return m_split_groups; }
+    void restore_split_views();
+    // Where each tab of the split lies in the sidebar's box for it, in a square of side 1, and how many rows the box is.
+    struct SplitCell {
+        Tab* tab { nullptr };
+        QRectF unit;
+    };
+    Vector<SplitCell> split_sidebar_cells(Tab const&) const;
+    int split_sidebar_rows(Tab const&) const;
+    // A tab dragged from the strip onto an edge of a part of the page splits it there. Without a split, the part is the
+    // whole page of the tab selected before it was pressed.
+    void set_split_drop_partner(Tab*);
+    bool update_split_drop(Tab& dragged, QPoint global_position, bool allowed);
+    bool finish_split_drop(Tab& dragged);
+    void cancel_split_drop();
+    // The sidebar shows the same bookmark hierarchy below the tabs.
+    BookmarksBar& sidebar_bookmarks_bar() const { return *m_sidebar_bookmarks_bar; }
+    // The row of spaces at the foot of the sidebar.
+    void update_space_switcher();
+    // The wheel over the space switcher, or a swipe on the touchpad, moves one space at a time.
+    void wheel_between_spaces(QWheelEvent const&);
+    bool sidebar_contains(QPoint global_position) const;
+    // The whole sidebar slides away as another space's comes in. The change begins before the tabs are
+    // swapped, and is animated after.
+    void begin_space_change();
+    void animate_space_change(int direction);
+    // What the sidebar shows, as chosen in its Customize view.
+    struct SidebarContents {
+        bool essentials_as_icons { true };
+        bool folders { true };
+        bool space_switcher { true };
+        bool new_tab_button { true };
+        bool operator==(SidebarContents const&) const = default;
+    };
+    void set_sidebar_contents(SidebarContents);
+    SidebarContents const& sidebar_contents() const { return m_sidebar_contents; }
+    // The buttons in the sidebar's top row and at its foot, by id (see SidebarButtons.h), in order.
+    void set_sidebar_buttons(Vector<String> top_ids, Vector<String> foot_ids);
+
+    // The media center above the spaces, with the video in Picture-in-Picture, what is playing and the
+    // tabs that make sound.
+    bool vertical_tabs_enabled() const { return m_vertical_tabs_enabled; }
+    // The current space's colors, which tint the sidebar.
+    Vector<QColor> const& space_colors() const { return m_space_colors; }
+    void set_sidebar_pip_widget(QWidget*, Gfx::IntSize aspect_ratio);
+    void clear_sidebar_pip_widget(QWidget*);
+    void set_sidebar_pip_aspect_ratio(Gfx::IntSize);
+    void update_media_center();
+    // The open sidebar and the toolbar above the page can hide until the pointer reaches their edge of the
+    // window, and then float over the page.
+    void set_autohide(bool sidebar, bool toolbar);
+    bool autohides_sidebar() const;
+    bool autohides_toolbar() const;
+    // Shows the hidden sidebar until the pointer leaves it, as if the pointer had reached its edge.
+    void reveal_autohidden_sidebar();
+    // The address field is about to take focus, so a hidden toolbar or sidebar that holds it shows first.
+    void reveal_autohidden_chrome_for_location_editing();
+
+private:
+    // Whether the window buttons were placed in one of the sidebar's rows.
+    bool sidebar_rows_place_window_controls() const;
+    bool sidebar_hides_window_controls() const;
+    Optional<bool> sidebar_holds_window_controls() const;
+    bool shows_all_tabs_button() const;
+    void update_autohide();
+    void set_autohidden_sidebar_revealed(bool);
+    void set_autohidden_toolbar_revealed(bool);
+    bool autohidden_chrome_is_in_use(QWidget const& chrome) const;
+    bool toolbar_should_be_visible() const;
+    void update_autohidden_toolbar_overlay();
+    // Whether any of the auto-hidden sidebar is on screen, including while it slides in or out.
+    bool autohidden_sidebar_is_shown() const;
+public:
+    struct SplitNode {
+        AK_ALLOC_WITH_KMALLOC;
+
+        // A leaf shows a tab; any other node splits its part between its two children.
+        QPointer<Tab> tab;
+        Qt::Orientation orientation { Qt::Horizontal };
+        qreal ratio { 0.5 };
+        OwnPtr<SplitNode> first;
+        OwnPtr<SplitNode> second;
+        bool is_leaf() const { return !first; }
+    };
+    struct SplitGroup {
+        OwnPtr<SplitNode> root;
+    };
+    struct SplitPane {
+        Tab* tab { nullptr };
+        QRect rect;
+    };
+    struct SplitDivider {
+        SplitNode* node { nullptr };
+        QRect area;
+        QRect rect;
+    };
+private:
+    Vector<SplitGroup> m_split_groups;
+    Vector<QPointer<Tab>> m_split_shown_tabs;
+    Vector<QWidget*> m_split_handles;
+    bool m_applying_split_layout { false };
+    int m_space_wheel_delta { 0 };
+    bool m_space_wheel_switched { false };
+    i64 m_space_wheel_last_event_ms { 0 };
+    QPointer<Tab> m_split_drop_partner;
+    QPointer<Tab> m_split_drop_target;
+    Optional<SplitEdge> m_split_drop_edge;
+    Optional<SplitEdge> m_split_drop_group_edge;
+    bool m_split_drop_swap { false };
+    QTimer* m_split_views_persist_timer { nullptr };
+    QWidget* m_split_drop_preview { nullptr };
+    Vector<QPointer<WebContentView>> m_sidebar_floating_split_views;
+    void update_split_overlay_insets(int left, int right);
+    void initialize_split_view();
+    SplitGroup* split_group_of(Tab const*);
+    SplitGroup const* split_group_of(Tab const*) const;
+    void apply_split_layout();
+    void lay_out_split(SplitNode const&, QRect, Vector<SplitPane>&, Vector<SplitDivider>&) const;
+    Vector<SplitPane> current_split_panes() const;
+    void keep_split_together(SplitGroup&);
+    void remove_from_split(Tab&);
+    friend class SplitHandle;
+    // FlameBird: Split tabs show as rounded cards over the sidebar's background, each with a notch to move, close or
+    // maximize it. The corners and notches lie over the pages, which they float over as the sidebar does.
+    struct SplitFloatingSurface {
+        QPointer<WebContentView> view;
+        QPointer<QWidget> surface;
+    };
+    QWidget* m_split_backdrop { nullptr };
+    Vector<QWidget*> m_split_corners;
+    Vector<QWidget*> m_split_notches;
+    Vector<SplitFloatingSurface> m_split_floating_surfaces;
+    QRect m_split_selected_rect;
+    void refresh_split_floating_surfaces(Vector<SplitPane> const&);
+    void hide_split_chrome();
+    void swap_split_tabs(Tab&, Tab&);
+    void maximize_split_tab(Tab&);
+    void close_split_tab(Tab&);
+    void show_split_swap_target(Tab* dragged, QPoint global_position);
+    Tab* split_pane_tab_at(QPoint global_position, Tab const* except) const;
+    friend class SplitBackdrop;
+    friend class SplitNotch;
+public:
+    void update_split_chrome();
+private:
+    BookmarksBar* m_sidebar_bookmarks_bar { nullptr };
+    QToolButton* m_sidebar_bookmarks_add_button { nullptr };
+    QWidget* m_space_switcher { nullptr };
+    QWidget* m_media_center { nullptr };
+    // Holds the Picture-in-Picture view at the video's aspect ratio.
+    SidebarPipFrame* m_sidebar_pip_frame { nullptr };
+    // What is playing, with its controls, its volume and the Picture-in-Picture view.
+    MediaCard* m_media_card { nullptr };
+    // The window the Picture-in-Picture view is in while it is out of the sidebar.
+    QPointer<QWidget> m_sidebar_pip_popout;
+    Gfx::IntSize m_sidebar_pip_aspect_ratio { 16, 9 };
+    // The tab that last made sound, whose volume the card sets.
+    QPointer<Tab> m_media_tab;
+    Tab* media_card_tab() const;
+    void pop_out_sidebar_pip();
+    void return_sidebar_pip();
+    QPointer<QWidget> m_sidebar_pip;
+    QWidget* m_media_center_rows { nullptr };
+    // With the tabs along the top, the current space shows as a button before them, with a menu of the others.
+    QToolButton* m_space_button { nullptr };
+    // One slide per part of the chrome that shows the space: the sidebar (or the strip of tabs), and the toolbar and
+    // bookmarks bar when they are outside it.
+    Vector<QPointer<QWidget>> m_space_slides;
+    QWidget* space_change_target() const;
+    Vector<QWidget*> space_change_targets() const;
+    QPixmap picture_for_space_change(QWidget& target) const;
+    // Whether the pictures of a space change include the address field's panel, which otherwise stays live above them.
+    void update_space_button();
+    SidebarContents m_sidebar_contents;
+    Vector<String> m_sidebar_top_buttons { "menu"_string, "spacer"_string, "navigation"_string, "window-controls"_string };
+    Vector<QToolButton*> m_sidebar_top_extra_buttons;
+    // The current space's colors, which tint the sidebar or the strip of tabs.
+    Vector<QColor> m_space_colors;
+    bool m_is_private_window { false };
+    // Moves between the spaces with the mouse's back and forward buttons over the sidebar.
+    QObject* m_sidebar_mouse_navigation_filter { nullptr };
+    void install_sidebar_mouse_navigation();
+    // The page the floating auto-hidden sidebar lies over, which paints itself so that it shows around the sidebar.
+    QPointer<WebContentView> m_sidebar_floating_view;
+    bool m_autohide_sidebar { false };
+    bool m_autohide_toolbar { false };
+    bool m_autohidden_sidebar_revealed { false };
+    bool m_autohidden_toolbar_revealed { false };
+    // How many polls in a row the pointer has been away from the revealed chrome.
+    int m_autohidden_sidebar_idle_polls { 0 };
+    int m_autohidden_toolbar_idle_polls { 0 };
+    QTimer* m_autohide_poll_timer { nullptr };
+    // How far the auto-hidden sidebar has slid in, from 0 when hidden to 1 when fully shown.
+    QVariantAnimation* m_autohidden_sidebar_animation { nullptr };
+    qreal m_autohidden_sidebar_progress { 0 };
+    void initialize_sidebar_footer();
+    void initialize_sidebar_sections();
+    void initialize_media_center();
+    void initialize_autohide();
+    bool filter_sidebar_event(QObject*, QEvent*);
+    void lay_out_sidebar_top_row(QHBoxLayout*);
+    void lay_out_sidebar_sections();
+    void paint_floating_sidebar(QPainter&);
+    void set_sidebar_column_geometry(QRect chrome_rect);
+    void update_sidebar_floating_view(int index);
+
+    // End of FlameBird.
 
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -447,16 +633,9 @@ public:
 
     Tab* tab(int index) const { return as<Tab>(m_stacked_widget->widget(index)); }
     void set_current_tab(Tab*);
-    // FlameBird: two tabs can be split: while either is selected, both show side by side, with a divider between them
-    // that sets how much room each takes. The selected one is the one the toolbar works on.
-    void split_tabs(Tab& left, Tab& right);
-    void unsplit_tab(Tab&);
-    Tab* split_partner(Tab const&) const;
 
     WindowToolbar& toolbar() const { return *m_toolbar; }
     BookmarksBar& bookmarks_bar() const { return m_bookmarks_bar->bar(); }
-    // FlameBird: the sidebar shows the same bookmark hierarchy below the tabs.
-    BookmarksBar& sidebar_bookmarks_bar() const { return *m_sidebar_bookmarks_bar; }
     void update_bookmarks_bar_visibility();
 
     int index_of(Tab* widget) const;
@@ -474,35 +653,6 @@ public:
     void show_notification_bar(NotificationBarSlot, QString const& message, Vector<NotificationBar::Button> = {}, Function<void()> on_close = {});
     void hide_notification_bar(NotificationBarSlot);
     void update_cpu_painting_bar();
-    // FlameBird: the row of spaces at the foot of the sidebar.
-    void update_space_switcher();
-    bool sidebar_contains(QPoint global_position) const;
-    // FlameBird: the whole sidebar slides away as another space's comes in. The change begins before the tabs are
-    // swapped, and is animated after.
-    void begin_space_change();
-    void animate_space_change(int direction);
-    // FlameBird: what the sidebar shows, as chosen in its Customize view.
-    struct SidebarContents {
-        bool essentials_as_icons { true };
-        bool folders { true };
-        bool space_switcher { true };
-        bool new_tab_button { true };
-        bool operator==(SidebarContents const&) const = default;
-    };
-    void set_sidebar_contents(SidebarContents);
-    SidebarContents const& sidebar_contents() const { return m_sidebar_contents; }
-    // FlameBird: the buttons in the sidebar's top row and at its foot, by id (see SidebarButtons.h), in order.
-    void set_sidebar_buttons(Vector<String> top_ids, Vector<String> foot_ids);
-
-    // FlameBird: the media center above the spaces, with the video in Picture-in-Picture, what is playing and the
-    // tabs that make sound.
-    bool vertical_tabs_enabled() const { return m_vertical_tabs_enabled; }
-    // FlameBird: the current space's colors, which tint the sidebar.
-    Vector<QColor> const& space_colors() const { return m_space_colors; }
-    void set_sidebar_pip_widget(QWidget*, Gfx::IntSize aspect_ratio);
-    void clear_sidebar_pip_widget(QWidget*);
-    void set_sidebar_pip_aspect_ratio(Gfx::IntSize);
-    void update_media_center();
 
     void set_new_tab_action(QAction* action);
     void set_window_controls_visible(bool);
@@ -512,15 +662,6 @@ public:
     void set_everything_in_sidebar(bool);
     void set_vertical_tabs_expanded(bool);
     void set_vertical_tabs_expand_on_hover(bool);
-    // FlameBird: the open sidebar and the toolbar above the page can hide until the pointer reaches their edge of the
-    // window, and then float over the page.
-    void set_autohide(bool sidebar, bool toolbar);
-    bool autohides_sidebar() const;
-    bool autohides_toolbar() const;
-    // Shows the hidden sidebar until the pointer leaves it, as if the pointer had reached its edge.
-    void reveal_autohidden_sidebar();
-    // The address field is about to take focus, so a hidden toolbar or sidebar that holds it shows first.
-    void reveal_autohidden_chrome_for_location_editing();
     Function<void()> on_vertical_tabs_toggle_requested;
     // How strongly the vertical tabs' titles show, which they don't for long once the sidebar starts to collapse.
     qreal vertical_tab_title_opacity() const;
@@ -562,8 +703,6 @@ private:
     int vertical_tabs_layout_width() const;
     bool should_show_window_controls_in_tab_toolbar() const;
     bool vertical_tabs_hold_window_controls() const;
-    // FlameBird: whether the window buttons were placed in one of the sidebar's rows.
-    bool sidebar_rows_place_window_controls() const;
     int sidebar_ladybird_button_inset(bool after_window_controls) const;
     bool toolbar_is_in_sidebar() const;
     int vertical_tabs_header_spacing() const;
@@ -575,7 +714,6 @@ private:
     bool sidebar_toggle_stays_in_corner() const;
     int sidebar_footer_reserved_height() const;
     bool bookmarks_are_in_sidebar() const;
-    bool shows_all_tabs_button() const;
     void place_all_tabs_and_sidebar_toggle();
     void place_sidebar_toggle_in_corner();
     void place_toolbar_sidebar_buttons();
@@ -622,14 +760,6 @@ private:
     void update_vertical_tabs_hover_expanded();
     void toggle_window_maximized();
     bool start_window_move();
-    void update_autohide();
-    void set_autohidden_sidebar_revealed(bool);
-    void set_autohidden_toolbar_revealed(bool);
-    bool autohidden_chrome_is_in_use(QWidget const& chrome) const;
-    bool toolbar_should_be_visible() const;
-    void update_autohidden_toolbar_overlay();
-    // Whether any of the auto-hidden sidebar is on screen, including while it slides in or out.
-    bool autohidden_sidebar_is_shown() const;
     void accept_tab_drag(QDragMoveEvent*, QWidget* target);
     void accept_tab_drop(QDropEvent*, int index);
 
@@ -637,21 +767,6 @@ private:
     void size_hidden_pages_like_the_current_one();
 
     QStackedWidget* m_stacked_widget { nullptr };
-    struct SplitGroup {
-        QPointer<Tab> left;
-        QPointer<Tab> right;
-        qreal ratio { 0.5 };
-    };
-    Vector<SplitGroup> m_split_groups;
-    QPointer<Tab> m_split_shown_partner;
-    QWidget* m_split_handle { nullptr };
-    QWidget* m_split_left_marker { nullptr };
-    QWidget* m_split_right_marker { nullptr };
-    bool m_applying_split_layout { false };
-    SplitGroup* split_group_of(Tab const*);
-    void apply_split_layout();
-    void set_split_ratio_from(int x);
-    friend class SplitHandle;
     QToolButton* m_new_tab_button { nullptr };
     QToolButton* m_all_tabs_button { nullptr };
     bool m_show_all_tabs_button { true };
@@ -674,45 +789,6 @@ private:
     WindowControlsReveal* m_window_controls_reveal { nullptr };
     WindowToolbar* m_toolbar { nullptr };
     BookmarksBarContainer* m_bookmarks_bar { nullptr };
-    BookmarksBar* m_sidebar_bookmarks_bar { nullptr };
-    QToolButton* m_sidebar_bookmarks_add_button { nullptr };
-    QWidget* m_space_switcher { nullptr };
-    QWidget* m_media_center { nullptr };
-    // Holds the Picture-in-Picture view at the video's aspect ratio.
-    SidebarPipFrame* m_sidebar_pip_frame { nullptr };
-    // FlameBird: what is playing, with its controls, its volume and the Picture-in-Picture view.
-    MediaCard* m_media_card { nullptr };
-    // The window the Picture-in-Picture view is in while it is out of the sidebar.
-    QPointer<QWidget> m_sidebar_pip_popout;
-    Gfx::IntSize m_sidebar_pip_aspect_ratio { 16, 9 };
-    // The tab that last made sound, whose volume the card sets.
-    QPointer<Tab> m_media_tab;
-    Tab* media_card_tab() const;
-    void pop_out_sidebar_pip();
-    void return_sidebar_pip();
-    QPointer<QWidget> m_sidebar_pip;
-    QWidget* m_media_center_rows { nullptr };
-    // With the tabs along the top, the current space shows as a button before them, with a menu of the others.
-    QToolButton* m_space_button { nullptr };
-    // One slide per part of the chrome that shows the space: the sidebar (or the strip of tabs), and the toolbar and
-    // bookmarks bar when they are outside it.
-    Vector<QPointer<QWidget>> m_space_slides;
-    QWidget* space_change_target() const;
-    Vector<QWidget*> space_change_targets() const;
-    QPixmap picture_for_space_change(QWidget& target) const;
-    // Whether the pictures of a space change include the address field's panel, which otherwise stays live above them.
-    void update_space_button();
-    SidebarContents m_sidebar_contents;
-    Vector<String> m_sidebar_top_buttons { "menu"_string, "spacer"_string, "navigation"_string };
-    Vector<QToolButton*> m_sidebar_top_extra_buttons;
-    // The current space's colors, which tint the sidebar or the strip of tabs.
-    Vector<QColor> m_space_colors;
-    bool m_is_private_window { false };
-    // Moves between the spaces with the mouse's back and forward buttons over the sidebar.
-    QObject* m_sidebar_mouse_navigation_filter { nullptr };
-    void install_sidebar_mouse_navigation();
-    // The page the floating auto-hidden sidebar lies over, which paints itself so that it shows around the sidebar.
-    QPointer<WebContentView> m_sidebar_floating_view;
     QWidget* m_notification_bar_column { nullptr };
     QBoxLayout* m_notification_bar_column_layout { nullptr };
     Array<NotificationBar*, 2> m_notification_bars {};
@@ -766,18 +842,6 @@ private:
     int m_sidebar_footer_width { 0 };
     int m_vertical_tabs_resize_start_global_x { 0 };
     int m_vertical_tabs_resize_start_width { 0 };
-
-    bool m_autohide_sidebar { false };
-    bool m_autohide_toolbar { false };
-    bool m_autohidden_sidebar_revealed { false };
-    bool m_autohidden_toolbar_revealed { false };
-    // How many polls in a row the pointer has been away from the revealed chrome.
-    int m_autohidden_sidebar_idle_polls { 0 };
-    int m_autohidden_toolbar_idle_polls { 0 };
-    QTimer* m_autohide_poll_timer { nullptr };
-    // How far the auto-hidden sidebar has slid in, from 0 when hidden to 1 when fully shown.
-    QVariantAnimation* m_autohidden_sidebar_animation { nullptr };
-    qreal m_autohidden_sidebar_progress { 0 };
 };
 
 class TabBarButton final : public QPushButton {

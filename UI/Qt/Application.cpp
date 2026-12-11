@@ -37,8 +37,6 @@
 #include <LibWebView/ReportSubmission.h>
 #include <UI/Qt/BackgroundTabLoader.h>
 #include <UI/Qt/BookmarksPage.h>
-#include <UI/Qt/EssentialsStore.h>
-#include <UI/Qt/SpaceStore.h>
 #include <UI/Qt/SystemAppearance.h>
 #if defined(AK_OS_MACOS)
 #    include <AK/AtomicRefCounted.h>
@@ -156,6 +154,11 @@
 
 template<>
 constexpr bool AllocatedWithSystemAllocator<QWidget> = true;
+
+// FlameBird
+#include <UI/Qt/FlameBird/EssentialsStore.h>
+#include <UI/Qt/FlameBird/SidebarPictureInPicture.h>
+#include <UI/Qt/FlameBird/SpaceStore.h>
 
 namespace Ladybird {
 
@@ -1185,6 +1188,9 @@ void Application::initialize_platform_actions(PageOptions const& options)
 
     m_bookmarks = make<Bookmarks>(*m_bookmark_store);
 
+    // FlameBird: each space keeps its own bookmarks, the first included.
+    ensure_space_bookmark_folders();
+
     m_web_ui_pages = make<WebUIPages>();
     m_web_ui_pages->register_page("bookmarks"_string, "Bookmarks"_string, [](u64 web_ui_id, WebView::IsPrivate) -> NonnullOwnPtr<WebUIPage> {
         return make<BookmarksPage>(web_ui_id);
@@ -1697,6 +1703,12 @@ void Application::offer_to_restore_unexpectedly_closed_tabs()
 void Application::open_startup_tabs(BrowserWindow& window, Vector<URL::URL> const& urls)
 {
     auto const& new_tab_page_url = Application::settings().new_tab_page_url();
+    // FlameBird: Rather than a new tab, a window that comes back with no tabs of its own besides its essentials shows its
+    //            space's welcome page.
+    if (urls.size() == 1 && urls[0] == new_tab_page_url && window.tab_count() > 0) {
+        window.settle_untouched_new_tabs({});
+        return;
+    }
     for (size_t i = 0; i < urls.size(); ++i) {
         auto& tab = window.new_tab_from_url(urls[i], i == 0 ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end());
         if (urls.size() == 1 && urls[i] == new_tab_page_url) {
@@ -2184,15 +2196,6 @@ WebView::MediaSessionPlatformBackend* Application::media_session_platform_backen
     if (!m_media_session_platform_backend)
         m_media_session_platform_backend = create_media_session_platform_backend();
     return m_media_session_platform_backend.ptr();
-}
-
-void Application::set_media_session_state(Optional<Web::MediaSession::MediaSessionState> state)
-{
-    m_media_session_state = move(state);
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        if (auto* window = qobject_cast<BrowserWindow*>(widget))
-            window->update_media_center();
-    }
 }
 
 OwnPtr<WebView::NotificationBackend> Application::create_notification_backend()
@@ -2932,8 +2935,9 @@ static NonnullRefPtr<Application::BookmarkPromise> display_add_or_edit_bookmark_
     Optional<String const&> selected_folder_id = {})
 {
     auto const& folders = Application::bookmark_store().root_items();
+    auto space_folder_id = Application::the().current_space_bookmark_folder_id();
 
-    auto* dialog = new BookmarkDialog(parent, dialog_type, current_url, current_title, selected_folder_id, folders);
+    auto* dialog = new BookmarkDialog(parent, dialog_type, current_url, current_title, selected_folder_id, folders, {}, space_folder_id.has_value() ? Optional<String const&> { *space_folder_id } : Optional<String const&> {});
     auto promise = Application::BookmarkPromise::construct();
 
     QObject::connect(dialog, &QDialog::finished, [promise, dialog = QPointer { dialog }](auto result) {
@@ -2981,7 +2985,12 @@ NonnullRefPtr<Application::BookmarkPromise> Application::display_add_bookmark_di
         current_title = view.title().to_utf8();
     }
 
-    return display_add_or_edit_bookmark_dialog(active_tab(), BookmarkDialog::Type::AddBookmark, current_url, current_title, target_folder_id);
+    // FlameBird: with no folder chosen, a bookmark goes into the current space's folder.
+    Optional<String> space_folder_id;
+    if (!target_folder_id.has_value())
+        space_folder_id = current_space_bookmark_folder_id();
+
+    return display_add_or_edit_bookmark_dialog(active_tab(), BookmarkDialog::Type::AddBookmark, current_url, current_title, space_folder_id.has_value() ? Optional<String const&> { *space_folder_id } : target_folder_id);
 }
 
 NonnullRefPtr<Application::BookmarkPromise> Application::display_edit_bookmark_dialog(BookmarkItem const& current_bookmark, Optional<String const&> parent_folder_id) const
@@ -2996,7 +3005,8 @@ static NonnullRefPtr<Application::BookmarkPromise> display_add_or_edit_bookmark_
     Optional<String const&> selected_folder_id,
     Optional<String const&> excluded_folder_id = {})
 {
-    auto* dialog = new BookmarkDialog(parent, dialog_type, {}, current_title, selected_folder_id, Application::bookmark_store().root_items(), excluded_folder_id);
+    auto space_folder_id = Application::the().current_space_bookmark_folder_id();
+    auto* dialog = new BookmarkDialog(parent, dialog_type, {}, current_title, selected_folder_id, Application::bookmark_store().root_items(), excluded_folder_id, space_folder_id.has_value() ? Optional<String const&> { *space_folder_id } : Optional<String const&> {});
     auto promise = Application::BookmarkPromise::construct();
 
     QObject::connect(dialog, &QDialog::finished, [promise, dialog = QPointer { dialog }](auto result) {
@@ -3028,7 +3038,12 @@ static NonnullRefPtr<Application::BookmarkPromise> display_add_or_edit_bookmark_
 
 NonnullRefPtr<Application::BookmarkPromise> Application::display_add_bookmark_folder_dialog(Optional<String const&> default_title, Optional<String const&> target_folder_id) const
 {
-    return display_add_or_edit_bookmark_folder_dialog(active_tab(), BookmarkDialog::Type::AddFolder, default_title, target_folder_id);
+    // FlameBird: with no folder chosen, a new folder goes into the current space's folder.
+    Optional<String> space_folder_id;
+    if (!target_folder_id.has_value())
+        space_folder_id = current_space_bookmark_folder_id();
+
+    return display_add_or_edit_bookmark_folder_dialog(active_tab(), BookmarkDialog::Type::AddFolder, default_title, space_folder_id.has_value() ? Optional<String const&> { *space_folder_id } : target_folder_id);
 }
 
 NonnullRefPtr<Application::BookmarkPromise> Application::display_edit_bookmark_folder_dialog(BookmarkItem const& current_folder, Optional<String const&> parent_folder_id) const
@@ -3165,18 +3180,6 @@ void Application::update_cpu_painting_bars() const
 void Application::on_recently_closed_entries_changed() const
 {
     update_reopen_recently_closed_actions();
-}
-
-}
-
-namespace Ladybird {
-
-void Application::spaces_changed()
-{
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        if (auto* window = as_if<BrowserWindow>(widget))
-            window->spaces_changed();
-    }
 }
 
 }

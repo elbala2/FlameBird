@@ -325,7 +325,7 @@ String BookmarkStore::add_folder(Optional<String> title, Optional<String const&>
     return id;
 }
 
-void BookmarkStore::import_items(JsonArray const& items_array)
+void BookmarkStore::import_items(JsonArray const& items_array, Optional<String const&> target_folder_id)
 {
     auto imported_items = parse_bookmark_items(items_array);
     if (imported_items.is_empty())
@@ -333,7 +333,7 @@ void BookmarkStore::import_items(JsonArray const& items_array)
 
     auto now = UnixDateTime::now();
 
-    m_items.append({
+    find_target_folder(m_items, target_folder_id).append({
         .id = generate_random_uuid(),
         .date_added = now,
         .last_modified = now,

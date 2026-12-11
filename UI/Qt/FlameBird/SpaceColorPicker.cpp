@@ -6,8 +6,8 @@
 
 #include <AK/Array.h>
 #include <AK/NumericLimits.h>
-#include <UI/Qt/SpaceColorPicker.h>
-#include <UI/Qt/SpaceTheme.h>
+#include <UI/Qt/FlameBird/SpaceColorPicker.h>
+#include <UI/Qt/FlameBird/SpaceTheme.h>
 #include <UI/Qt/Theme.h>
 
 #include <QFrame>

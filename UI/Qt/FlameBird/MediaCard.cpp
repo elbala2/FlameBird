@@ -9,7 +9,7 @@
 #include <UI/Qt/ElidedLabel.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Icon.h>
-#include <UI/Qt/MediaCard.h>
+#include <UI/Qt/FlameBird/MediaCard.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Theme.h>
 
@@ -384,7 +384,7 @@ MediaCard::MediaCard(QWidget* parent)
     controls->addWidget(m_previous_button);
     m_play_button = make_button(m_controls_row, "Play", 36);
     QObject::connect(m_play_button, &QToolButton::clicked, this, [this] { toggle_play(); });
-    // FlameBird: play and pause live on the preview only, so the row holds no play button of its own.
+    // Play and pause live on the preview only, so the row holds no play button of its own.
     m_play_button->hide();
     m_next_button = make_button(m_controls_row, "Next", 30);
     QObject::connect(m_next_button, &QToolButton::clicked, this, [] { send_media_action(MediaSessionAction::Nexttrack); });

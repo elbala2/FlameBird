@@ -8,7 +8,7 @@
 #include <LibFileSystem/FileSystem.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Utilities.h>
-#include <UI/Qt/EssentialsStore.h>
+#include <UI/Qt/FlameBird/EssentialsStore.h>
 
 namespace Ladybird {
 

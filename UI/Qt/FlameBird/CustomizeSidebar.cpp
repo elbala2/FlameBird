@@ -9,9 +9,9 @@
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
-#include <UI/Qt/CustomizeSidebar.h>
+#include <UI/Qt/FlameBird/CustomizeSidebar.h>
 #include <UI/Qt/Icon.h>
-#include <UI/Qt/SidebarButtons.h>
+#include <UI/Qt/FlameBird/SidebarButtons.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Motion.h>
 #include <UI/Qt/SystemAppearance.h>
@@ -372,7 +372,7 @@ private:
     Vector<std::pair<QPushButton*, int>> m_buttons;
 };
 
-// FlameBird: the buttons in the sidebar's top row and at its foot, chosen by dragging. Each strip stands for a row in
+// The buttons in the sidebar's top row and at its foot, chosen by dragging. Each strip stands for a row in
 // its order; the grid below holds the buttons that are not in either row (plus a flexible space, which can be added as
 // often as wanted). A button dragged into a strip joins it where it is dropped, one dragged within or between strips
 // moves, and one dragged out leaves. A click on an available button adds it, and a double click on one in a strip
@@ -746,14 +746,13 @@ CustomizeSidebar::CustomizeSidebar(BrowserWindow& window)
     setAttribute(Qt::WA_TranslucentBackground);
     setFixedWidth(PANEL_WIDTH);
 
-    // FlameBird: the panel's contents scroll when the window is too short for all of them.
+    // The panel's contents scroll when the window is too short for all of them.
     auto* outer_layout = new QVBoxLayout(this);
-    outer_layout->setContentsMargins(8, 12, 8, 12);
+    outer_layout->setContentsMargins(8, 12, 6, 12);
     m_scroll_area = new QScrollArea(this);
     m_scroll_area->setFrameShape(QFrame::NoFrame);
     m_scroll_area->setWidgetResizable(true);
     m_scroll_area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scroll_area->setStyleSheet("QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }");
     m_scroll_area->viewport()->setAutoFillBackground(false);
     outer_layout->addWidget(m_scroll_area);
     m_content = new QWidget;
@@ -831,7 +830,7 @@ CustomizeSidebar::CustomizeSidebar(BrowserWindow& window)
     for (auto* row : { m_sidebar_on_right, m_autohide_sidebar, m_expand_on_hover, m_autohide_toolbar })
         layout->addWidget(row);
 
-    // FlameBird: how the essentials' grid is laid out, as Zen's.
+    // How the essentials' grid is laid out, as Zen's.
     m_essentials_heading = make_heading(*this, "Essentials");
     layout->addWidget(m_essentials_heading);
     auto update_tab_settings = [](auto change) {
@@ -891,6 +890,20 @@ void CustomizeSidebar::refresh()
     auto vertical = choice != LayoutChoice::AlongTheTop;
 
     auto const& panel = Theme::panel();
+    // A thin scroll bar in the panel's colors, with no arrows or track, that keeps clear of the rounded corners.
+    auto handle = panel.muted;
+    handle.setAlphaF(0.45);
+    auto hovered_handle = panel.muted;
+    hovered_handle.setAlphaF(0.7);
+    m_scroll_area->setStyleSheet(QStringLiteral(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollArea > QWidget > QWidget { background: transparent; }"
+        "QScrollBar:vertical { background: transparent; width: 8px; margin: 6px 0 6px 0; }"
+        "QScrollBar::handle:vertical { background: %1; border-radius: 3px; min-height: 28px; margin: 0 1px 0 1px; }"
+        "QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed { background: %2; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; background: transparent; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }")
+            .arg(handle.name(QColor::HexArgb), hovered_handle.name(QColor::HexArgb)));
     for (auto* label : m_content->findChildren<QLabel*>(Qt::FindDirectChildrenOnly)) {
         auto is_title = label->objectName() == "title";
         label->setStyleSheet(QStringLiteral("color: %1;").arg((is_title ? panel.text : panel.muted).name()));
@@ -957,7 +970,7 @@ void CustomizeSidebar::place()
     auto content_height = m_content->sizeHint().height();
     auto maximum_height = max(240, m_window.frameGeometry().height() - 24);
     setFixedHeight(min(content_height + 24 + 4, maximum_height));
-    // FlameBird: along the side of the window, as Firefox's, away from the sidebar so that its foot shows each change.
+    // Along the side of the window, as Firefox's, away from the sidebar so that its foot shows each change.
     auto window_rect = m_window.frameGeometry();
     auto const& settings = Application::settings().tab_settings();
     auto sidebar_on_right = settings.vertical_tabs_enabled && settings.vertical_tabs_position == WebView::VerticalTabsPosition::Right;

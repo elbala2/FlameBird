@@ -13,7 +13,7 @@
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
-#include <UI/Qt/CommandBar.h>
+#include <UI/Qt/FlameBird/CommandBar.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/Motion.h>
 #include <UI/Qt/StringUtils.h>
@@ -58,7 +58,8 @@ static constexpr int MAX_RESPONSE_HEIGHT = 280;
 static constexpr int ROW_HEIGHT = 40;
 static constexpr int MAX_ROWS = 10;
 static constexpr size_t MAX_SUGGESTION_ROWS = 5;
-static constexpr int ENGINE_CHIP_HEIGHT = 26;
+static constexpr int ENGINE_CHIP_HEIGHT = 20;
+static constexpr char const* ENGINE_CHIP_NAME_PROPERTY = "flamebird_engine_name";
 
 bool PressInterceptor::eventFilter(QObject*, QEvent* event)
 {
@@ -131,7 +132,7 @@ CommandBar::CommandBar(BrowserWindow& window, QWidget& parent)
         m_suggestion_timer->start();
     });
 
-    // FlameBird: the engines that the box searches with, as chips at the foot of the composer, and a button with every
+    // The engines that the box searches with, as chips at the foot of the composer, and a button with every
     // engine to choose more. Several can be chosen at once: each gets a row to search with it, and all of them
     // suggest searches.
     m_suggestion_timer = new QTimer(this);
@@ -331,8 +332,9 @@ void CommandBar::place()
     m_input->setGeometry(composer.left() + COMPOSER_SIDE_PADDING, composer.top() + COMPOSER_TOP_PADDING, composer.width() - (2 * COMPOSER_SIDE_PADDING), input_height());
     m_send_button->move(composer.right() - 10 - SEND_BUTTON_SIDE, composer.bottom() - 10 - SEND_BUTTON_SIDE);
     auto engine_row_left = composer.left() + COMPOSER_SIDE_PADDING - 6;
-    auto footer_center_y = composer.bottom() - 10 - (SEND_BUTTON_SIDE / 2);
-    m_engine_row->setGeometry(engine_row_left, footer_center_y - (ENGINE_CHIP_HEIGHT / 2), m_send_button->x() - engine_row_left - 12, ENGINE_CHIP_HEIGHT);
+    // The chips sit as far from the composer's foot as the send button does.
+    auto footer_bottom = m_send_button->y() + SEND_BUTTON_SIDE;
+    m_engine_row->setGeometry(engine_row_left, footer_bottom - ENGINE_CHIP_HEIGHT, m_send_button->x() - engine_row_left - 12, ENGINE_CHIP_HEIGHT);
     auto response = response_rect();
     m_response->setGeometry(response.adjusted(CARD_PADDING + 6, CARD_PADDING, -CARD_PADDING - 6, -CARD_PADDING));
 }
@@ -519,8 +521,98 @@ int CommandBar::row_at(QPoint position) const
     return row < static_cast<int>(m_rows.size()) ? row : -1;
 }
 
+static Vector<String> engine_names(Vector<WebView::SearchEngine> const& engines)
+{
+    Vector<String> names;
+    for (auto const& engine : engines)
+        names.append(engine.name);
+    return names;
+}
+
+// The chips of the chosen engines, in the order they are in the row.
+Vector<QToolButton*> CommandBar::engine_chips() const
+{
+    Vector<QToolButton*> chips;
+    for (int index = 0; index < m_engine_row_layout->count(); ++index) {
+        if (auto* chip = qobject_cast<QToolButton*>(m_engine_row_layout->itemAt(index)->widget()); chip && chip->property(ENGINE_CHIP_NAME_PROPERTY).isValid())
+            chips.append(chip);
+    }
+    return chips;
+}
+
+// A chip that is dragged along the row moves between the others as it goes, and the order is kept once it is let go.
+bool CommandBar::filter_engine_chip_event(QToolButton& chip, QEvent* event)
+{
+    switch (event->type()) {
+    case QEvent::MouseButtonPress: {
+        auto const& mouse_event = static_cast<QMouseEvent const&>(*event);
+        if (mouse_event.button() == Qt::LeftButton) {
+            m_pressed_engine_chip = &chip;
+            m_engine_chip_press_position = mouse_event.globalPosition().toPoint();
+            m_engine_chip_is_dragged = false;
+        }
+        return false;
+    }
+    case QEvent::MouseMove: {
+        auto const& mouse_event = static_cast<QMouseEvent const&>(*event);
+        if (m_pressed_engine_chip != &chip || !(mouse_event.buttons() & Qt::LeftButton))
+            return false;
+        auto chips = engine_chips();
+        if (chips.size() < 2)
+            return false;
+        auto global_position = mouse_event.globalPosition().toPoint();
+        if (!m_engine_chip_is_dragged) {
+            if ((global_position - m_engine_chip_press_position).manhattanLength() < QApplication::startDragDistance())
+                return true;
+            m_engine_chip_is_dragged = true;
+            chip.setDown(false);
+            chip.setCursor(Qt::ClosedHandCursor);
+        }
+        // The chip goes before the first other chip whose middle the pointer has not passed.
+        auto x = m_engine_row->mapFromGlobal(global_position).x();
+        int destination = 0;
+        for (auto* other : chips) {
+            if (other == &chip)
+                continue;
+            if (x > other->geometry().center().x())
+                ++destination;
+        }
+        auto current = static_cast<int>(chips.find_first_index(&chip).value_or(0));
+        if (destination != current) {
+            m_engine_row_layout->removeWidget(&chip);
+            m_engine_row_layout->insertWidget(destination, &chip);
+        }
+        return true;
+    }
+    case QEvent::MouseButtonRelease: {
+        if (m_pressed_engine_chip != &chip)
+            return false;
+        m_pressed_engine_chip = nullptr;
+        if (!m_engine_chip_is_dragged)
+            return false;
+        m_engine_chip_is_dragged = false;
+        chip.setDown(false);
+        chip.setCursor(Qt::PointingHandCursor);
+        Vector<String> names;
+        for (auto* other : engine_chips())
+            names.append(ak_string_from_qstring(other->property(ENGINE_CHIP_NAME_PROPERTY).toString()));
+        // NB: The chips are rebuilt once this event is done with the one that was dragged.
+        QTimer::singleShot(0, this, [this, names = AK::move(names)] {
+            if (names != engine_names(selected_engines()))
+                set_selected_engines(names);
+        });
+        // NB: A chip that was dragged isn't clicked.
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 bool CommandBar::eventFilter(QObject* object, QEvent* event)
 {
+    if (auto* chip = qobject_cast<QToolButton*>(object); chip && chip->property(ENGINE_CHIP_NAME_PROPERTY).isValid())
+        return filter_engine_chip_event(*chip, event);
     if (object == m_engine_menu) {
         if (event->type() == QEvent::MouseButtonRelease) {
             auto* action = m_engine_menu->actionAt(static_cast<QMouseEvent*>(event)->position().toPoint());
@@ -547,7 +639,7 @@ bool CommandBar::eventFilter(QObject* object, QEvent* event)
         return false;
 
     auto const& key_event = static_cast<QKeyEvent const&>(*event);
-    // FlameBird: the shortcut that opened the box for a new tab closes it again.
+    // The shortcut that opened the box for a new tab closes it again.
     if (key_event.key() == Qt::Key_T && (key_event.modifiers() & (Qt::ControlModifier | Qt::MetaModifier)) && !(key_event.modifiers() & Qt::ShiftModifier)) {
         close_bar();
         return true;
@@ -697,14 +789,6 @@ void CommandBar::set_selected_engines(Vector<String> const& names)
     fetch_suggestions();
 }
 
-static Vector<String> engine_names(Vector<WebView::SearchEngine> const& engines)
-{
-    Vector<String> names;
-    for (auto const& engine : engines)
-        names.append(engine.name);
-    return names;
-}
-
 void CommandBar::update_engine_chips()
 {
     // The chips are rebuilt, before the button that chooses more.
@@ -720,7 +804,7 @@ void CommandBar::update_engine_chips()
     chip_background.setAlpha(36);
     auto chip_hover = accent;
     chip_hover.setAlpha(64);
-    auto chip_style = QStringLiteral("QToolButton { border: none; border-radius: %1px; padding: 0 10px; background: %2; color: %3; }"
+    auto chip_style = QStringLiteral("QToolButton { border: none; border-radius: %1px; padding: 0 8px; background: %2; color: %3; }"
                                      " QToolButton:hover { background: %4; }")
                           .arg(ENGINE_CHIP_HEIGHT / 2)
                           .arg(chip_background.name(QColor::HexArgb), panel.text.name(QColor::HexArgb), chip_hover.name(QColor::HexArgb));
@@ -735,13 +819,19 @@ void CommandBar::update_engine_chips()
     for (size_t index = 0; index < engines.size(); ++index) {
         auto name = qstring_from_ak_string(engines[index].name);
         auto* chip = new QToolButton(m_engine_row);
-        chip->setText(engines.size() > 1 ? name + QStringLiteral("  ×") : name);
+        chip->setText(name);
         chip->setFixedHeight(ENGINE_CHIP_HEIGHT);
+        auto chip_font = chip->font();
+        chip_font.setPointSizeF(chip_font.pointSizeF() * 0.88);
+        chip->setFont(chip_font);
         chip->setCursor(Qt::PointingHandCursor);
         chip->setFocusPolicy(Qt::NoFocus);
         chip->setStyleSheet(chip_style);
+        chip->setProperty(ENGINE_CHIP_NAME_PROPERTY, name);
+        // NB: With several engines, a chip is dragged along the row to change their order.
+        chip->installEventFilter(this);
         if (engines.size() > 1) {
-            chip->setToolTip(qformatted("Stop searching with {}", engines[index].name));
+            chip->setToolTip(qformatted("Click to stop searching with {}. Drag to change the order.", engines[index].name));
             connect(chip, &QToolButton::clicked, this, [this, names, index] {
                 auto remaining = names;
                 remaining.remove(index);

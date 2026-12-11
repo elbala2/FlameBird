@@ -70,6 +70,27 @@ class Application final
     : public Hub::ApplicationHost
     , public WebView::AutocompleteHost
     , public WebView::CrashReportOutboxObserver {
+
+    // FlameBird: the spaces, the essentials and the media that plays (see UI/Qt/FlameBird).
+public:
+    void activate_or_open_tab_with_url(URL::URL const&);
+    Optional<Web::MediaSession::MediaSessionState> const& media_session_state() const { return m_media_session_state; }
+    static EssentialsStore& essentials_store() { return *s_the->m_essentials_store; }
+    static SpaceStore& space_store() { return *s_the->m_space_store; }
+    // Every space keeps its bookmarks in a folder of its own, which this makes sure exists.
+    void ensure_space_bookmark_folders();
+    // The folder of the space the active window shows, where its new bookmarks go.
+    Optional<String> current_space_bookmark_folder_id() const;
+    // The windows refresh their space switchers once the spaces change.
+    void spaces_changed();
+
+private:
+    void set_media_session_state(Optional<Web::MediaSession::MediaSessionState>);
+    OwnPtr<EssentialsStore> m_essentials_store;
+    OwnPtr<SpaceStore> m_space_store;
+    Optional<Web::MediaSession::MediaSessionState> m_media_session_state;
+
+    // End of FlameBird.
     friend class Bookmarks;
     friend class BookmarksPage;
     friend class RemoteDownloads;
@@ -77,8 +98,6 @@ class Application final
     friend class HubConnection;
 
 public:
-    void activate_or_open_tab_with_url(URL::URL const&);
-    Optional<Web::MediaSession::MediaSessionState> const& media_session_state() const { return m_media_session_state; }
     AK_ALLOC_WITH_KMALLOC;
 
     struct BookmarkDialogResult {
@@ -115,10 +134,6 @@ public:
     static Bookmarks& bookmarks() { return *s_the->m_bookmarks; }
     static BackgroundTabLoader& background_tab_loader();
     static BookmarkStore& bookmark_store() { return *s_the->m_bookmark_store; }
-    static EssentialsStore& essentials_store() { return *s_the->m_essentials_store; }
-    static SpaceStore& space_store() { return *s_the->m_space_store; }
-    // FlameBird: the windows refresh their space switchers once the spaces change.
-    void spaces_changed();
 
     // The windows and tabs of each kind of window, which this run keeps for the next one unless they are private.
     static SessionStore& session_store(WebView::IsPrivate);
@@ -299,7 +314,6 @@ private:
     WebView::NotificationBackend& notification_backend();
     OwnPtr<WebView::MediaSessionPlatformBackend> create_media_session_platform_backend();
     WebView::MediaSessionPlatformBackend* media_session_platform_backend();
-    void set_media_session_state(Optional<Web::MediaSession::MediaSessionState>);
     void focus_view_from_notification(u64 view_id);
     void open_url_in_new_tab_from_notification(URL::URL const&, Optional<u64> view_id, WebView::IsPrivate);
 
@@ -425,8 +439,6 @@ private:
     OwnPtr<WebView::FaviconStore> m_favicon_store;
     OwnPtr<WebView::FaviconStore> m_private_favicon_store;
     OwnPtr<BookmarkStore> m_bookmark_store;
-    OwnPtr<EssentialsStore> m_essentials_store;
-    OwnPtr<SpaceStore> m_space_store;
     OwnPtr<WebView::HistoryStore> m_history_store;
     OwnPtr<WebView::AutocompleteService> m_autocomplete_service;
     bool m_should_remove_unreferenced_favicons { false };
@@ -510,7 +522,6 @@ private:
     HashMap<u64, NonnullOwnPtr<WebView::PictureInPictureWindow>> m_picture_in_picture_windows;
     OwnPtr<WebView::NotificationBackend> m_notification_backend;
     OwnPtr<WebView::MediaSessionPlatformBackend> m_media_session_platform_backend;
-    Optional<Web::MediaSession::MediaSessionState> m_media_session_state;
     HashMap<u64, NonnullRefPtr<WebView::ExternalURLHandler>> m_external_url_handlers;
     u64 m_next_external_url_handler_id { 1 };
     BrowserWindow* m_active_window { nullptr };

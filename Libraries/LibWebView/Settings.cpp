@@ -23,6 +23,9 @@
 #include <LibWebView/Settings.h>
 #include <LibWebView/Utilities.h>
 
+// FlameBird
+#include <LibWebView/FlameBird/TabSettings.h>
+
 namespace WebView {
 
 static constexpr auto FIRST_RUN_COMPLETE_KEY = "firstRunComplete"sv;
@@ -65,19 +68,6 @@ static constexpr auto VERTICAL_TABS_EXPAND_ON_HOVER_KEY = "verticalTabsExpandOnH
 static constexpr auto VERTICAL_TABS_POSITION_KEY = "verticalTabsPosition"sv;
 static constexpr auto VERTICAL_TABS_EXPANDED_WIDTH_KEY = "verticalTabsExpandedWidth"sv;
 static constexpr auto EVERYTHING_IN_SIDEBAR_KEY = "everythingInSidebar"sv;
-static constexpr auto AUTOHIDE_SIDEBAR_KEY = "autohideSidebar"sv;
-static constexpr auto AUTOHIDE_TOOLBAR_KEY = "autohideToolbar"sv;
-static constexpr auto SHOW_ESSENTIALS_AS_ICONS_KEY = "showEssentialsAsIcons"sv;
-static constexpr auto SHOW_SIDEBAR_FOLDERS_KEY = "showSidebarFolders"sv;
-static constexpr auto SHOW_SPACE_SWITCHER_KEY = "showSpaceSwitcher"sv;
-static constexpr auto SHOW_SIDEBAR_NEW_TAB_BUTTON_KEY = "showSidebarNewTabButton"sv;
-static constexpr auto SIDEBAR_TOP_BUTTONS_KEY = "sidebarTopButtons"sv;
-static constexpr auto SIDEBAR_BUTTONS_KEY = "sidebarFooterButtons"sv;
-static constexpr auto ESSENTIALS_MAX_COLUMNS_KEY = "essentialsMaxColumns"sv;
-static constexpr auto ESSENTIALS_FILL_WIDTH_KEY = "essentialsFillWidth"sv;
-static constexpr auto ESSENTIALS_CENTERED_KEY = "essentialsCentered"sv;
-static constexpr auto ESSENTIALS_TILE_HEIGHT_KEY = "essentialsTileHeight"sv;
-static constexpr auto COMMAND_BAR_SEARCH_ENGINES_KEY = "commandBarSearchEngines"sv;
 static constexpr auto DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY = "discardHiddenTabsAfterMinutes"sv;
 static constexpr auto TAB_PROCESSES_KEY = "tabProcesses"sv;
 
@@ -490,7 +480,8 @@ void Settings::load_from_json(JsonValue const& json_value)
             m_new_tab_page_url = parsed_new_tab_page_url.release_value();
     }
 
-    m_restore_previous_session = json.get_bool(RESTORE_PREVIOUS_SESSION_KEY).value_or(false);
+    // FlameBird: the windows and tabs come back by default.
+    m_restore_previous_session = json.get_bool(RESTORE_PREVIOUS_SESSION_KEY).value_or(true);
 
     if (auto languages = json.get(LANGUAGES_KEY); languages.has_value())
         m_languages = parse_json_languages(*languages);
@@ -918,19 +909,7 @@ JsonValue Settings::serialize_json() const
     if (m_tab_settings.vertical_tabs_expanded_width.has_value())
         tab_settings.set(VERTICAL_TABS_EXPANDED_WIDTH_KEY, *m_tab_settings.vertical_tabs_expanded_width);
     tab_settings.set(EVERYTHING_IN_SIDEBAR_KEY, m_tab_settings.everything_in_sidebar);
-    tab_settings.set(AUTOHIDE_SIDEBAR_KEY, m_tab_settings.autohide_sidebar);
-    tab_settings.set(AUTOHIDE_TOOLBAR_KEY, m_tab_settings.autohide_toolbar);
-    tab_settings.set(SHOW_ESSENTIALS_AS_ICONS_KEY, m_tab_settings.show_essentials_as_icons);
-    tab_settings.set(SHOW_SIDEBAR_FOLDERS_KEY, m_tab_settings.show_sidebar_folders);
-    tab_settings.set(SHOW_SPACE_SWITCHER_KEY, m_tab_settings.show_space_switcher);
-    tab_settings.set(SHOW_SIDEBAR_NEW_TAB_BUTTON_KEY, m_tab_settings.show_sidebar_new_tab_button);
-    tab_settings.set(SIDEBAR_TOP_BUTTONS_KEY, m_tab_settings.sidebar_top_buttons);
-    tab_settings.set(SIDEBAR_BUTTONS_KEY, m_tab_settings.sidebar_buttons);
-    tab_settings.set(ESSENTIALS_MAX_COLUMNS_KEY, m_tab_settings.essentials_max_columns);
-    tab_settings.set(ESSENTIALS_FILL_WIDTH_KEY, m_tab_settings.essentials_fill_width);
-    tab_settings.set(ESSENTIALS_CENTERED_KEY, m_tab_settings.essentials_centered);
-    tab_settings.set(ESSENTIALS_TILE_HEIGHT_KEY, m_tab_settings.essentials_tile_height);
-    tab_settings.set(COMMAND_BAR_SEARCH_ENGINES_KEY, m_tab_settings.command_bar_search_engines);
+    FlameBird::serialize_tab_settings(tab_settings, m_tab_settings); // FlameBird
     tab_settings.set(DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY, m_tab_settings.discard_hidden_tabs_after_minutes);
     tab_settings.set(TAB_PROCESSES_KEY, tab_processes_to_string(m_tab_settings.tab_processes));
     settings.set(TAB_SETTINGS_KEY, move(tab_settings));
@@ -1365,32 +1344,7 @@ TabSettings Settings::parse_tab_settings(JsonValue const& settings)
         tab_settings.vertical_tabs_expanded_width = *vertical_tabs_expanded_width;
     if (auto everything_in_sidebar = settings.as_object().get_bool(EVERYTHING_IN_SIDEBAR_KEY); everything_in_sidebar.has_value())
         tab_settings.everything_in_sidebar = *everything_in_sidebar;
-    if (auto autohide_sidebar = settings.as_object().get_bool(AUTOHIDE_SIDEBAR_KEY); autohide_sidebar.has_value())
-        tab_settings.autohide_sidebar = *autohide_sidebar;
-    if (auto autohide_toolbar = settings.as_object().get_bool(AUTOHIDE_TOOLBAR_KEY); autohide_toolbar.has_value())
-        tab_settings.autohide_toolbar = *autohide_toolbar;
-    if (auto value = settings.as_object().get_bool(SHOW_ESSENTIALS_AS_ICONS_KEY); value.has_value())
-        tab_settings.show_essentials_as_icons = *value;
-    if (auto value = settings.as_object().get_bool(SHOW_SIDEBAR_FOLDERS_KEY); value.has_value())
-        tab_settings.show_sidebar_folders = *value;
-    if (auto value = settings.as_object().get_bool(SHOW_SPACE_SWITCHER_KEY); value.has_value())
-        tab_settings.show_space_switcher = *value;
-    if (auto value = settings.as_object().get_bool(SHOW_SIDEBAR_NEW_TAB_BUTTON_KEY); value.has_value())
-        tab_settings.show_sidebar_new_tab_button = *value;
-    if (auto value = settings.as_object().get_string(SIDEBAR_TOP_BUTTONS_KEY); value.has_value())
-        tab_settings.sidebar_top_buttons = *value;
-    if (auto value = settings.as_object().get_string(SIDEBAR_BUTTONS_KEY); value.has_value())
-        tab_settings.sidebar_buttons = *value;
-    if (auto value = settings.as_object().get_integer<u8>(ESSENTIALS_MAX_COLUMNS_KEY); value.has_value() && *value >= 1 && *value <= 6)
-        tab_settings.essentials_max_columns = *value;
-    if (auto value = settings.as_object().get_bool(ESSENTIALS_FILL_WIDTH_KEY); value.has_value())
-        tab_settings.essentials_fill_width = *value;
-    if (auto value = settings.as_object().get_bool(ESSENTIALS_CENTERED_KEY); value.has_value())
-        tab_settings.essentials_centered = *value;
-    if (auto value = settings.as_object().get_integer<u8>(ESSENTIALS_TILE_HEIGHT_KEY); value.has_value() && *value >= 24 && *value <= 72)
-        tab_settings.essentials_tile_height = *value;
-    if (auto value = settings.as_object().get_string(COMMAND_BAR_SEARCH_ENGINES_KEY); value.has_value())
-        tab_settings.command_bar_search_engines = *value;
+    FlameBird::parse_tab_settings(settings.as_object(), tab_settings); // FlameBird
     if (auto minutes = settings.as_object().get_integer<u32>(DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY); minutes.has_value())
         tab_settings.discard_hidden_tabs_after_minutes = *minutes;
     if (auto tab_processes = settings.as_object().get_string(TAB_PROCESSES_KEY); tab_processes.has_value()) {
